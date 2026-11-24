@@ -25,6 +25,7 @@
 #include "dvr/settings.hpp"
 #include "msp/msp_osd.hpp"
 #include "motion/imu_reader.hpp"
+#include "motion/tricks.hpp"
 #include "hal/source_decoder.hpp"
 #include "hal/artosyn/wave5_strips.hpp"
 #include "hal/v4l2/vdec_v4l2.hpp"
@@ -231,6 +232,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         radio_model.radio().watch(&updates);
         bus::Waker fc_updates;
         radio_model.fc().watch(&fc_updates);
+        // The freestyle tricks are the VRX Pro HUD's (hud/hud_tricks.cpp); this one does not show them.
+        motion::Tricks::get().set_enabled(false);
         motion::ImuReader imu_reader(radio_model.imu());
         MspOsd flight_controller;
         // Resources outlive every thread, including when creating one fails.

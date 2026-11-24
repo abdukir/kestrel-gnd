@@ -23,6 +23,7 @@ void OSD::render_frame() {
     draw_arena_right(f);
     draw_canopy(f);
     draw_betaflight(f);
+    draw_tricks(f);
     draw_link_edge(f);
     draw_menu(f);
     if (gallery_capture_) gallery_capture_frame(f.screen_w, f.screen_h);   // before the swap
@@ -328,6 +329,11 @@ void OSD::frame_take(Frame& f) {
         if (msp_osd.take_cam_tilt_to_save(&tilt_deg)) {
             settings_.set(hud::setting::imu_cam_tilt_deg, tilt_deg);
             printf("hud: camera tilt %d deg, taken at arming, saved\n", tilt_deg);
+        }
+        int best;
+        if (motion::Tricks::get().take_best_to_save(&best)) {
+            settings_.set(hud::setting::trick_best, best);
+            printf("hud: trick score %d, the best flight yet, saved\n", best);
         }
     }
     if (menu_open_at_start) {

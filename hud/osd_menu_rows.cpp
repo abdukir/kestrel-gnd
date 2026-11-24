@@ -440,6 +440,20 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
         wifi = wifi_ap_describe();
         return wifi.c_str();
     }
+    if (tab == 2 && hud_row(i) == kHudRowTricks) {
+        // What it does, and the best flight it has seen.
+        static std::string tricks;
+        const int best = motion::Tricks::get().best();
+        tricks = "Flips, rolls, spins and loops, read from the camera's IMU (the Ascent Lite's), "
+                 "scored over the picture: tricks within 2.5 s of each other make a combo. "
+                 "Disarming shows the flight's score.";
+        if (best > 0) {
+            char b[48];
+            snprintf(b, sizeof(b), " Best flight: %d.", best);
+            tricks += b;
+        }
+        return tricks.c_str();
+    }
     if (tab == 2 && i == kHudRowStyle && menu_hud_style == kHudCanopy)
         return "Battery, flight mode and GPS come from the flight controller "
                "(polled over MSP) and the HUD's movement from the camera's IMU.\n"
@@ -639,6 +653,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
             {"Canopy Voltage", 1, "The canopy's headline voltage: per cell reads the same on any pack size."},
             {"Clock", 1, "When the time is shown at the top of the screen, and how it is written."},
             {"Dynamic HUD", 1, "Let the panels move with the aircraft."},
+            // Help is built live by menu_help_text: the best flight so far.
+            {"Trick Score", 1, ""},
             {"Debug Info", 1, "A line of radio details under the right panel, for field "
                               "tests: the radio's frame, and the mode it means."}
         };
@@ -1168,6 +1184,13 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
                 hud_reactivity = menu_hud_reactivity;
                 settings_.set(hud::setting::hud_reactivity, hud_reactivity);
             }
+        } else if (hud_row(menu_index) == kHudRowTricks) {
+            menu_trick_score_ = menu_step(menu_trick_score_ ? 1 : 0, dir, 2) != 0;
+            if (!menu_stepping_) {
+                trick_score_ = menu_trick_score_;
+                settings_.set(hud::setting::trick_score, trick_score_);
+                motion::Tricks::get().set_enabled(trick_score_);
+            }
         } else if (hud_row(menu_index) == kHudRowDebug) {
             menu_hud_debug = menu_step(menu_hud_debug ? 1 : 0, dir, 2) != 0;
             if (!menu_stepping_) {
@@ -1455,6 +1478,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
                 const char* react_labels[4] = { "OFF", "SMALL", "MEDIUM", "EXTREME" };
                 int r = (menu_hud_reactivity >= 0 && menu_hud_reactivity < 4) ? menu_hud_reactivity : 2;
                 snprintf(val_buf, cap, "< %s >", react_labels[r]);
+            } else if (hud_row(i) == kHudRowTricks) {
+                snprintf(val_buf, cap, "< %s >", menu_trick_score_ ? "ON" : "OFF");
             } else if (hud_row(i) == kHudRowDebug) {
                 snprintf(val_buf, cap, "< %s >", menu_hud_debug ? "ON" : "OFF");
             }

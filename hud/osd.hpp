@@ -598,6 +598,8 @@ class OSD : public display::VideoListener {
         // MEDIUM is the tuned default (see kBankGain/kMaxOffset in msp_osd).
         int  hud_reactivity = 2;
         bool hud_debug = false;   // HUD > Debug Info: a line of radio details under the right panel
+        bool trick_score_ = true; // HUD > Trick Score: the freestyle tricks (motion/tricks.hpp, hud_tricks.cpp)
+        uint32_t last_tricks_ver_ = 0;   // Tricks::version() last drawn (run)
 
         // A row is "modified but not committed" from the moment left/right
         // changes it until Enter applies it. Tracked as a flag per row rather
@@ -640,7 +642,7 @@ class OSD : public display::VideoListener {
         // HUD rows, in the order they are listed.
         enum HudRow {
             kHudRowStyle = 0, kHudRowBfOsd, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
-            kHudRowDebug
+            kHudRowTricks, kHudRowDebug
         };
         // A row's help line, which for a few rows depends on the value it is
         // showing; everything else gets its MenuItem::help back.
@@ -667,6 +669,7 @@ class OSD : public display::VideoListener {
         bool menu_bg_video = true;
         int  menu_hud_reactivity = 2;
         bool menu_hud_debug = false;
+        bool menu_trick_score_ = true;
         // DVR Source row: 0 FPV, 1 SCREEN at 30 captures/s, 2 SCREEN at 60.
         int  menu_dvr_source = 0;
         int  dvr_source_now() const;
@@ -826,6 +829,11 @@ class OSD : public display::VideoListener {
         float px_text_w(const char* s, float font_px);
         float px_pill(const char* s, float x, float y, float font_px, const float* bg, const float* fg, float a, bool outline);
         bool  px_live(float x, float y, float w, float h);
+        // A whole number, its digits each drawn on its own at one width (so a count does not
+        // shift, and each digit is one string for the text cache), thousands split by commas,
+        // after `prefix` ("+"; null for none). Returns the width.
+        float px_number(int v, const char* prefix, float x, float baseline, float font_px, int align,
+                        const float* c, float a);
     public:
         int refresh_frequency_ms;
         // The renderer asks every frame: no lock.
@@ -1010,6 +1018,7 @@ class OSD : public display::VideoListener {
         void draw_arena_right(Frame& f);
         void draw_canopy(Frame& f);              // hud_canopy.cpp
         void draw_betaflight(Frame& f);          // hud_betaflight.cpp
+        void draw_tricks(Frame& f);              // hud_tricks.cpp: the freestyle tricks' score
         void draw_menu(Frame& f);                // hud_menu.cpp
         // Video link warning level for this frame: 0 fine, 1 amber, 2 red.
         // Worse levels land at once; a better one has to hold before the

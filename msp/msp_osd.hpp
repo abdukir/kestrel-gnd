@@ -182,7 +182,7 @@ class MspOsd {
         // here, from the OSD thread's own loop.
         uint32_t content_version();
         // The camera's saved tilt, degrees up (settings), and the tilt to save when arming has changed it.
-        void set_cam_tilt(int deg) { std::lock_guard<std::mutex> l(mtx); tilt_.set(deg); }
+        void set_cam_tilt(int deg);
         bool take_cam_tilt_to_save(int* deg);
         MspOsd();
         void parse_byte(uint8_t b);

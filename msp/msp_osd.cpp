@@ -1,5 +1,6 @@
 #include "msp/msp_osd.hpp"
 #include "motion/imu_stream.hpp"
+#include "motion/tricks.hpp"
 #include "base/time_util.h"
 #include <cstdio>
 #include <cstring>
@@ -864,10 +865,13 @@ void MspOsd::handle_status(const uint8_t* p, size_t n) {
         }
     } else if (msp_arm_ == 0) {
         if (tilt_.armed(now)) tilt_save_ = true;
+        motion::Tricks::get().set_cam_tilt(tilt_.deg());
     }
     if (armed != msp_arm_) {
         content_ver_++;
         trace_note(armed ? "MSP_STATUS: ARMED" : "MSP_STATUS: disarmed");
+        // The freestyle tricks score a flight: from arming to disarming.
+        motion::Tricks::get().set_armed(armed, (int64_t)(now / 1000));
     }
     msp_arm_ = armed;
     msp_status_us_ = now;
@@ -913,6 +917,12 @@ uint32_t MspOsd::content_version() {
             content_ver_++;
     }
     return content_ver_.load(std::memory_order_relaxed);
+}
+
+void MspOsd::set_cam_tilt(int deg) {
+    std::lock_guard<std::mutex> l(mtx);
+    tilt_.set(deg);
+    motion::Tricks::get().set_cam_tilt(deg);
 }
 
 bool MspOsd::take_cam_tilt_to_save(int* deg) {

@@ -1,0 +1,83 @@
+# Freestyle tricks
+
+HUD > Trick Score (on by default) reads freestyle tricks from the air unit's
+camera IMU and scores them over the picture. It needs an air unit whose camera
+has an IMU: the Ascent Lite's ICM-40609-D, sampled 1000 times a second at
++-2000 deg/s and carried to the ground in the video (kestrel-air `--imu`). The
+Lite+ and the P1 Air only have the flight controller's IMU, polled 20 times a
+second: too coarse for this, and the HUD shows nothing for them.
+
+## What it shows
+
+- **The trick just landed**: its name, big, a third of the way down the
+  picture, and the points it won. It pops in about a quarter of a second after
+  the trick ends, holds, and drifts up as it fades.
+- **The flight's score**, small, at the top, once the first trick of the flight
+  has landed. It counts up when a combo is banked.
+- **The combo** under it: its points so far and its multiplier, and the time
+  left to chain the next trick as a shrinking bar.
+- **The flight's card** on disarming: the score, how many tricks, the best
+  combo, the best trick, and NEW BEST when it beat the best flight (kept in the
+  settings as `trick_best`). It stays 10 s, or until the aircraft is armed.
+
+Nothing is drawn while the menu is open, and nothing at all until a trick lands.
+
+## The tricks
+
+| Trick | What it is | Points |
+|---|---|---|
+| BACKFLIP / FRONT FLIP | a quick turn about the pitch axis, nose up / nose down | 100 |
+| ROLL | a turn about the roll axis, either way | 100 |
+| YAW SPIN | a quick turn about the yaw axis (150 deg/s or faster), upright | 60 |
+| INVERTED YAW SPIN | the same, upside down | 150 |
+| POWER LOOP / FRONT LOOP | a slow turn about the pitch axis (1.2 s or longer), over the top | 200 |
+| BARREL ROLL | one slow roll with the nose pulled up 120 degrees or more through it | 150 |
+| TRIPPY SPIN | a yaw spin with a flip or a roll turning in it | 300 |
+| SPLIT-S | half a roll from upright, then half a loop pulling the nose through | 120 |
+
+Several turns in one go are worth more than as many singles: a double is three
+singles, a triple six, a quad ten (DOUBLE BACKFLIP 300, TRIPLE ROLL 600). A turn
+up to 50 degrees short still counts.
+
+**Combos**: a trick landed within 2.5 s of the last one joins its combo; the
+combo's points are multiplied by how many tricks it has, up to x5, and added to
+the score when 2.5 s pass without another (or on disarming).
+
+## How they are read
+
+`motion/tricks.cpp`, fed every IMU sample on the IMU reader's thread:
+
+1. The camera's rates are turned into the aircraft's - pitch, yaw, roll - with
+   the camera's tilt on the airframe taken out (the tilt is measured each time
+   the aircraft is armed; see `motion/cam_tilt.hpp`).
+2. Each axis is cut into **runs**: turning one way faster than 120-150 deg/s,
+   counted from where it passed 40 deg/s, through pauses up to 120 ms. A pause
+   longer than that, or turning back, ends a run - two flips with a breath
+   between them are two flips (a combo), not a double.
+3. Which way is **down** is followed from the gyro through it all, and set again
+   from the accelerometer whenever the aircraft hangs still at 1 g (on the
+   ground, hovering). It tells a power loop, which goes over the top, from a
+   steep orbit, which pitches the aircraft round as much but about the vertical;
+   and an inverted yaw spin from an upright one.
+4. A run is read about a quarter of a second after it ends, once nothing that
+   turned with it is still turning (half a second more after a half roll, for
+   the half loop of a split-S). Runs that went together make one trick - a
+   trippy spin, a barrel roll, a split-S; the rest are whole turns about one
+   axis.
+
+Only an armed aircraft scores (MSP_STATUS, polled by the air unit): a quad
+turned over in the hand scores nothing. With no flight controller link at all,
+the first trick starts a flight and 5 s at rest on the ground - still, and
+without the motors' buzz on the accelerometer - ends it.
+
+Each trick is logged (`tricks: DOUBLE BACKFLIP +300 (718 deg in 0.84 s, peak
+905 deg/s)`), and each flight's total when it ends.
+
+## Testing
+
+`tools/test/tricks_test.cpp` flies the tricks above, and moves that must not
+score (orbits, a slow 360 yaw, half rolls, a busy hover, a long hover with no
+arm state), in a small simulator that reads them as the Lite's camera does - at
+1000 samples a second, the camera tilted, gyro noise and the motors' vibration -
+including a picture lost mid-flip. `hud_shot` ends each style with a trick, a
+combo and the flight's card.

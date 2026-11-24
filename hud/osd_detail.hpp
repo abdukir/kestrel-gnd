@@ -56,6 +56,7 @@ std::string osd_asset(const char* name);
 #include <ctime>   // the top-centre clock: time/localtime_r/strftime
 #include "utils/math_utils.hpp"
 #include "msp/betaflight_glyphs.hpp"
+#include "motion/tricks.hpp"
 #include "kestrel_gnd_config.h"
 #include "bsp/bsp.hpp"
 #include "platform/platform.hpp"
