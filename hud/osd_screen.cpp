@@ -38,6 +38,42 @@ void OSD::px_begin(int W, int H, float cx, float cy, float sc, float alpha) {
     canvas_->set_fade(1.0f);
 }
 
+OSD::PxXf OSD::px_about(float cx, float cy, float sx, float sy, float rot) {
+    const float c = std::cos(rot), s = std::sin(rot);
+    PxXf m;
+    m.a = c * sx; m.b = -s * sy;
+    m.c = s * sx; m.d = c * sy;
+    m.tx = cx - (m.a * cx + m.b * cy);
+    m.ty = cy - (m.c * cx + m.d * cy);
+    return m;
+}
+
+OSD::PxXf OSD::px_mul(const PxXf& p, const PxXf& q) {
+    PxXf m;
+    m.a = p.a * q.a + p.b * q.c; m.b = p.a * q.b + p.b * q.d;
+    m.c = p.c * q.a + p.d * q.c; m.d = p.c * q.b + p.d * q.d;
+    m.tx = p.a * q.tx + p.b * q.ty + p.tx;
+    m.ty = p.c * q.tx + p.d * q.ty + p.ty;
+    return m;
+}
+
+// px_begin with any transform of the page's pixels. The pieces are laid out in GL's y-up
+// pixels (y' = H - y), so the transform is turned into those, then into clip space.
+void OSD::px_begin_xf(int W, int H, const PxXf& m, float alpha) {
+    px_flush();
+    px_W_ = W; px_H_ = H;
+    px_cx_ = 0; px_cy_ = 0; px_sc_ = 1; px_a_ = alpha;
+    const float w = (float)W, h = (float)H;
+    const float g[16] = { 2.0f * m.a / w, -2.0f * m.c / h, 0, 0,
+                          -2.0f * m.b / w, 2.0f * m.d / h, 0, 0,
+                          0, 0, 1, 0,
+                          2.0f * (m.b * h + m.tx) / w - 1.0f, 2.0f * (h - m.d * h - m.ty) / h - 1.0f, 0, 1 };
+    std::copy(g, g + 16, px_mvp_);
+    canvas_->blend_over();
+    canvas_->set_transform(px_mvp_);
+    canvas_->set_fade(1.0f);
+}
+
 // The gathered shapes, in one draw: x, y and the premultiplied colour per vertex.
 void OSD::px_flush() {
     if (px_batch_.empty()) return;

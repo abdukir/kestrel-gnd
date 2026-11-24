@@ -817,6 +817,14 @@ class OSD : public display::VideoListener {
         float px_cx_ = 0, px_cy_ = 0, px_sc_ = 1, px_a_ = 1;
         float px_mvp_[16] = {};
         void  px_begin(int W, int H, float cx, float cy, float sc, float alpha);
+        // A transform of the page's pixels (y down): x' = a x + b y + tx, y' = c x + d y + ty.
+        // px_about: scaled by sx, sy then turned by rot (radians, clockwise) about a point;
+        // px_mul: p after q. px_begin_xf is px_begin with one (the freestyle tricks spin, flip
+        // and roll their words).
+        struct PxXf { float a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0; };
+        static PxXf px_about(float cx, float cy, float sx, float sy, float rot);
+        static PxXf px_mul(const PxXf& p, const PxXf& q);
+        void  px_begin_xf(int W, int H, const PxXf& m, float alpha);
         std::vector<float> px_batch_;   // gathered flat shapes (px_flush draws them)
         void  px_flush();
         void  px_vertex(float x, float y, const float* c, float a);

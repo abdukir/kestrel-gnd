@@ -9,18 +9,28 @@ second: too coarse for this, and the HUD shows nothing for them.
 
 ## What it shows
 
-- **The trick just landed**: its name, big, a third of the way down the
-  picture, and the points it won. It pops in about a quarter of a second after
-  the trick ends, holds, and drifts up as it fades.
+- **The trick just landed**: its name, a third of the way down the picture,
+  does the trick on its way in - a flip flips it over, a roll rolls it, a yaw
+  spin spins it, a power loop swings it round a loop, a split-S half-rolls and
+  half-flips it - then lands with a burst of rays and a shock ring (two rings
+  for a trick of 300 points or more), its points popping in under it. It comes
+  about a quarter of a second after the trick ends, holds, and its points fly up
+  into the combo.
 - **The flight's score**, small, at the top, once the first trick of the flight
-  has landed. It counts up when a combo is banked.
-- **The combo** under it: its points so far and its multiplier, and the time
-  left to chain the next trick as a shrinking bar.
-- **The flight's card** on disarming: the score, how many tricks, the best
-  combo, the best trick, and NEW BEST when it beat the best flight (kept in the
-  settings as `trick_best`). It stays 10 s, or until the aircraft is armed.
+  has landed. When a combo is banked its points fly into it, and it counts up,
+  pulses and bursts, with a word for the combo: NICE! (x2), SICK! (x3), HUGE!
+  (x4), INSANE! (x5).
+- **The combo** under it: its points, which bump as a trick's points land, and
+  its multiplier, which pops; and the time left to chain the next trick as a
+  bar, going amber, then red and blinking, as it runs out.
+- **The flight's card** on disarming: it grows in, the score counts up from
+  nothing, the figures come in one after the other, and NEW BEST - when it beat
+  the best flight, kept in the settings as `trick_best` - pops with a burst and
+  pulses. It stays 10 s, or until the aircraft is armed.
 
-Nothing is drawn while the menu is open, and nothing at all until a trick lands.
+All of it stays in the top third of the picture and is over within a second and
+a half of a trick. Nothing is drawn while the menu is open, and nothing at all
+until a trick lands.
 
 ## The tricks
 
