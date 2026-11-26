@@ -53,6 +53,12 @@ public:
     SceneMode scene = SceneMode::Live;
     bool menu_open = false, quit = false;
     bool channel_open = false;
+    // HUD > Trick Library: open, the trick chosen, and when its animation began.
+    // A frame asked for over the control socket ("screenshot"): the app dumps its next one.
+    bool screenshot_requested = false;
+    bool library_open = false;
+    int library_selected = 0;
+    uint64_t library_since_us = 0;
     int channel_mhz = 0;
     int gallery_selected=0;
     std::string gallery_action_name; // pinned when REC opens the actions menu

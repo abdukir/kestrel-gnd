@@ -25,7 +25,9 @@
 #include "dvr/settings.hpp"
 #include "msp/msp_osd.hpp"
 #include "motion/imu_reader.hpp"
+#include "motion/trick_moves.hpp"
 #include "motion/tricks.hpp"
+#include "hud/settings.hpp"
 #include "hal/source_decoder.hpp"
 #include "hal/artosyn/wave5_strips.hpp"
 #include "hal/v4l2/vdec_v4l2.hpp"
@@ -232,8 +234,37 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         radio_model.radio().watch(&updates);
         bus::Waker fc_updates;
         radio_model.fc().watch(&fc_updates);
-        // The freestyle tricks are the VRX Pro HUD's (hud/hud_tricks.cpp); this one does not show them.
-        motion::Tricks::get().set_mode(motion::Tricks::kOff);
+        // The freestyle tricks (HUD > Trick Score, motion/tricks.hpp): their mode, the best flight and
+        // each trick's record, as the settings keep them; drawn by the view (view_tricks.cpp).
+        // The trick library's tricks, each flown once here for its animation, handed to the view.
+        std::shared_ptr<const std::vector<kestrel_ui::TrickLibraryMove>> trick_library;
+        {
+            auto lib=std::make_shared<std::vector<kestrel_ui::TrickLibraryMove>>();
+            for(const auto& m:motion::trick_moves()) {
+                kestrel_ui::TrickLibraryMove e;
+                char name[48];
+                motion::trick_move_name(m,name,sizeof(name));
+                e.name=name; e.how=m.how; e.reads=m.reads; e.multi=m.multi; e.level=motion::trick_move_level(m);
+                for(int k=0;k<3;k++) e.points[k]=motion::trick_move_points(m,k+1);
+                for(const auto& q:motion::fly_move(m,60)) {
+                    e.poses.insert(e.poses.end(),q.R,q.R+9);
+                    e.poses.insert(e.poses.end(),q.p,q.p+3);
+                    e.poses.insert(e.poses.end(),{q.pitch,q.yaw,q.roll,q.thrust});
+                }
+                lib->push_back(std::move(e));
+            }
+            trick_library=lib;
+        }
+        {
+            int mode = settings.get(hud::setting::trick_mode);
+            if (mode < 0 || mode > 2) mode = 1;
+            motion::Tricks::get().set_mode(static_cast<motion::Tricks::Mode>(mode));
+            motion::Tricks::get().set_best(settings.get(hud::setting::trick_best));
+            const auto& moves = motion::trick_moves();
+            for (size_t i = 0; i < moves.size(); i++)
+                motion::Tricks::get().set_move_stat((int)i, { settings.get(hud::setting::trick_landed(moves[i].id)),
+                                                              settings.get(hud::setting::trick_turns(moves[i].id)) });
+        }
         motion::ImuReader imu_reader(radio_model.imu());
         MspOsd flight_controller;
         // Resources outlive every thread, including when creating one fails.
@@ -457,6 +488,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 playback_checked=0;return std::string("Playback seek requested");
             }
             if (region_menu.owns(id)) return region_menu.apply(id,value);
+            if (id=="trick_mode") {
+                if (value < 0 || value > 2) throw std::runtime_error("Trick Score: no such mode");
+                settings.set(hud::setting::trick_mode,value);
+                settings.flush();
+                motion::Tricks::get().set_mode(static_cast<motion::Tricks::Mode>(value));
+                return std::string(value==0?"Trick Score off":value==1?"Trick Score: armed only":"Trick Score: armed or not");
+            }
             if (id=="channel") return channel_menu.apply(value,model.backend);
             return controls.apply(id,value,kestrel_ui::monotonic_us());
         };
@@ -658,6 +696,59 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             export_control.enabled=!exporting.busy && export_available;
             if(exporting.revision!=export_revision){export_revision=exporting.revision;model.feedback=exporting.message;}
             region_menu.update(model.backend);
+            {
+                // HUD > Trick Library: its row, the tricks, and each one's record.
+                auto& lc=model.backend.controls["trick_library"];
+                lc={};lc.known=lc.enabled=lc.action=true;lc.text="ENTER: OPEN";
+                model.backend.trick_library=trick_library;
+                {
+                    const auto& moves=motion::trick_moves();
+                    auto& stats=model.backend.trick_library_stats;
+                    stats.resize(moves.size());
+                    for(size_t i=0;i<moves.size();i++) {
+                        const auto st=motion::Tricks::get().move_stat((int)i);
+                        auto& s=stats[i];
+                        s.landed=st.landed; s.goal=motion::trick_move_goal(st.landed);
+                        s.prev=0;
+                        for(int g=0;motion::trick_move_goal(g)<s.goal;g=motion::trick_move_goal(g)) s.prev=motion::trick_move_goal(g);
+                        if(st.turns>1) { char best[48]; motion::trick_name(moves[i].kind,st.turns,moves[i].dir,best,sizeof(best)); s.best=best; }
+                        else s.best.clear();
+                    }
+                }
+                // HUD > Trick Score: its row, what to draw, and what to save.
+                auto& c=model.backend.controls["trick_mode"];
+                c={};c.known=c.enabled=true;c.value=(int)motion::Tricks::get().mode();
+                c.choices={{1,"AUTO"},{2,"ON"},{0,"OFF"}};
+                const int64_t now_ms=int64_t(kestrel_ui::monotonic_us()/1000);
+                const motion::TrickView tv=motion::Tricks::get().view(now_ms);
+                auto& ts=model.backend.tricks;
+                ts.on=tv.on;ts.flying=tv.flying;ts.have_last=tv.have_last;ts.summary=tv.summary;
+                ts.new_best=tv.ended.new_best;ts.stats_page=flight_controller.stats_page();
+                ts.score=tv.score;ts.best=tv.best;ts.tricks=tv.tricks;
+                ts.combo_n=tv.combo_n;ts.combo_mult=motion::TrickScore::mult(std::max(1,tv.combo_n));ts.combo_points=tv.combo_points;
+                ts.last_points=tv.last.points;ts.last_name=tv.have_last?tv.last.name:"";
+                ts.banked_points=tv.banked_points;ts.banked_n=tv.banked_n;ts.banked_mult=motion::TrickScore::mult(std::max(1,tv.banked_n));
+                ts.score_before=tv.score_before;
+                ts.ended_score=tv.ended.score;ts.ended_tricks=tv.ended.tricks;ts.ended_best_combo=tv.ended.best_combo;
+                ts.best_trick=tv.ended.best_trick;
+                ts.now_ms=now_ms;ts.combo_until_ms=tv.combo_until_ms;ts.combo_ms=motion::TrickScore::kComboMs;
+                ts.last_ms=tv.last_ms;ts.banked_ms=tv.banked_ms;ts.summary_ms=tv.summary_ms;
+                ts.summary_for_ms=motion::Tricks::kSummaryMs;
+                int best=0;
+                if(motion::Tricks::get().take_best_to_save(&best)) {
+                    settings.set(hud::setting::trick_best,best);
+                    printf("tricks: %d, the best flight yet, saved\n",best);
+                }
+                if(const unsigned changed=motion::Tricks::get().take_move_stats_to_save()) {
+                    const auto& moves=motion::trick_moves();
+                    for(size_t i=0;i<moves.size();i++) {
+                        if(!(changed&(1u<<i)))continue;
+                        const auto st=motion::Tricks::get().move_stat((int)i);
+                        settings.set(hud::setting::trick_landed(moves[i].id),st.landed);
+                        settings.set(hud::setting::trick_turns(moves[i].id),st.turns);
+                    }
+                }
+            }
             channel_menu.update(model.backend,now,model.channel_open);
             if(!playback_checked || now-playback_checked>=250000) {
                 const bool was_busy=playback.busy;
@@ -888,6 +979,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             if (display.presentations != drawn) {
                 drawn = display.presentations;
                 copier.submit(display.pixels().data(), display.take_damage());
+            }
+            // "screenshot" on the control socket: the frame just drawn, as the overlay shows it.
+            if (model.screenshot_requested) {
+                model.screenshot_requested = false;
+                try { display.dump("/tmp/kestrel-shot.pam"); printf("screenshot: /tmp/kestrel-shot.pam\n"); }
+                catch (const std::exception& e) { fprintf(stderr, "screenshot: %s\n", e.what()); }
             }
             const auto rendered = kestrel_ui::monotonic_us();
             // Keep an absolute phase: sleep/wakeup overhead must not lower

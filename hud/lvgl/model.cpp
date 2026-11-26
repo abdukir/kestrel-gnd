@@ -185,6 +185,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             "The canopy's headline voltage: per cell reads the same on any pack size."));
         result.push_back(choice("clock", "Clock", clock, {"OFF","IDLE ONLY 12H","IDLE ONLY 24H","ON 12H","ON 24H"}, "When the time is shown at the top of the screen, and how it is written."));
         result.push_back(choice("dynamic", "Dynamic HUD", dynamic, {"OFF","SMALL","MEDIUM","EXTREME"}, "Move the panels horizontally and vertically with the aircraft's camera IMU or flight-controller attitude, while keeping them level."));
+        result.push_back(unavailable("trick_mode", "Trick Score", "Flips, rolls, spins and loops, read from the camera's IMU or the flight controller's, scored over the picture: tricks within 2.5 s of each other make a combo. AUTO scores only while armed; ON scores disarmed too, for the bench."));
+        if (backend.trick_library) result.push_back(unavailable("trick_library", "Trick Library", "Every trick the score reads: a quad flying it, how it is flown, its points, and how often you have landed it."));
         result.push_back(choice("debug", "Debug Info", debug, {"OFF","ON"}, "Show the radio's current frame and bandwidth under the right panel."));
         result.push_back(choice("link_edge_warning", "Link Edge Warning", link_edge_warning, {"OFF","ON"}, "Amber for a weak link, red for a very weak link or stalled video."));
         result.push_back(choice("fps_counter", "FPS Counter", fps_counter, {"OFF","ON"}, "Show the screen's frame rate and its slowest frame of the last second in the top right corner, menu open or not."));
