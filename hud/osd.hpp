@@ -25,6 +25,7 @@
 #include "hud/link_view.hpp"
 #include "hud/parts.hpp"
 #include "render/canvas.hpp"
+#include "motion/trick_moves.hpp"
 
 namespace render { class CanvasGles; }
 
@@ -598,6 +599,12 @@ class OSD : public display::VideoListener {
         // MEDIUM is the tuned default (see kBankGain/kMaxOffset in msp_osd).
         int  hud_reactivity = 2;
         bool hud_debug = false;   // HUD > Debug Info: a line of radio details under the right panel
+        // The trick HUD's effects (hud_tricks.cpp): sparks and embers in flight between frames, and
+        // which landing, bank and new best they were last fired for.
+        struct TrickSpark { float x, y, vx, vy, age, life, size, c[3]; int kind; };
+        std::vector<TrickSpark> fx_sparks_;
+        int64_t  fx_trick_ms_ = 0, fx_bank_ms_ = 0, fx_best_ms_ = 0, fx_ember_ms_ = 0;
+        uint64_t fx_us_ = 0;
         int trick_mode_ = 1;     // HUD > Trick Score, a motion::Tricks::Mode: OFF, AUTO, ON (motion/tricks.hpp, hud_tricks.cpp)
         uint32_t last_tricks_ver_ = 0;   // Tricks::version() last drawn (run)
 
@@ -642,7 +649,7 @@ class OSD : public display::VideoListener {
         // HUD rows, in the order they are listed.
         enum HudRow {
             kHudRowStyle = 0, kHudRowBfOsd, kHudRowVoltage, kHudRowClock, kHudRowDynamic,
-            kHudRowTricks, kHudRowDebug
+            kHudRowTricks, kHudRowLibrary, kHudRowDebug
         };
         // A row's help line, which for a few rows depends on the value it is
         // showing; everything else gets its MenuItem::help back.
@@ -784,6 +791,18 @@ class OSD : public display::VideoListener {
         // take its CanopyIn for the panel matrices.)
         void draw_side_panel(int side, float x, float y, float w, float h, float u);
 
+        // ---- the trick library (hud_trick_library.cpp): HUD > Trick Library, a page over the
+        // picture - each trick, a quad flying it, how it is flown, how often it has landed ----
+        bool     lib_open_ = false;
+        int      lib_sel_ = 0;
+        float    ui_lib_ = 0.0f;                 // its page, eased in and out
+        uint64_t lib_t0_us_ = 0;                 // when the chosen trick's animation started
+        std::vector<std::vector<motion::MovePose>> lib_paths_;   // each trick flown, 60 poses a second
+        void lib_open();
+        void lib_close();
+        void lib_key(int key);
+        // Draws the page in the picture's rectangle (pixels), t its fade in.
+        void draw_trick_library(int W, int H, float x, float y, float w, float h, float t);
         // ---- the channel page (osd_channel.cpp) ----
         int  chan_order_[64] = {};      // radio channel indices by frequency
         int  chan_order_n_ = 0;
@@ -834,6 +853,15 @@ class OSD : public display::VideoListener {
         void  px_frame(float x, float y, float w, float h, float t, const float* c, float a);
         void  px_hatch(float x, float y, float w, float h, const float* c, float a, float pitch, float stripe);
         float px_text(const char* s, float x, float baseline, float font_px, int align, const float* c, float a);
+        // Text that reads over anything: a dark outline round it, and a glow in `glow` (glow_a its
+        // strength, 0 none) under that.
+        float px_text_fx(const char* s, float x, float baseline, float font_px, int align, const float* c, float a,
+                         const float* glow = nullptr, float glow_a = 0.0f);
+        void  px_glow(float x, float y, float r, const float* c, float a);          // soft disc, a at the centre
+        void  px_line(float x0, float y0, float x1, float y1, float w, const float* c, float a);
+        void  px_arc(float x, float y, float r, float thick, float a0, float a1, const float* c, float a);
+        // A glow along the inside of a rectangle's edges, `depth` deep, a at the edge.
+        void  px_edge_glow(float x, float y, float w, float h, float depth, const float* c, float a);
         float px_text_w(const char* s, float font_px);
         float px_pill(const char* s, float x, float y, float font_px, const float* bg, const float* fg, float a, bool outline);
         bool  px_live(float x, float y, float w, float h);

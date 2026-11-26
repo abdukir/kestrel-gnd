@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "motion/imu_stream.hpp"
+#include "motion/trick_moves.hpp"
 #include "motion/tricks.hpp"
 
 static int fails;
@@ -37,6 +38,16 @@ struct Sim {
     std::mt19937 rng{7};
     std::vector<Trick> got;
     int64_t hole_at = -1, hole_us = 0;   // samples lost (a picture lost on the link)
+    // Or read as the Lite+ reads them: the flight controller's IMU (MSP_RAW_IMU) polled fc_hz
+    // times a second, on kestrel-air's uneven slots, in Betaflight's axes and units (16.4 a deg/s,
+    // acc_1g a g), arriving in bursts - the radio's frames, 120 a second, and a few ms more.
+    int fc_hz = 0;
+    int acc_1g = 512;
+    double fc_gyro_per_dps = motion::FcImuFeed::kGyroPerDps;   // Betaflight's
+    motion::FcImuFeed* fc = nullptr;    // with det: the detector fed through it
+    int64_t fc_next = 0;
+    struct FcAnswer { int64_t rx; int16_t acc[3], gyro[3]; };
+    std::vector<FcAnswer> fc_air;
 
     void feed(const double w[3], double thrust) {
         // The specific force: on the ground, the ground's push (up); flying, the thrust (up,
@@ -55,7 +66,40 @@ struct Sim {
         const double wc[3] = { wa[0] * kPi / 180, (c * wa[1] + s * wa[2]) * kPi / 180, (-s * wa[1] + c * wa[2]) * kPi / 180 };
         const double ac[3] = { fa[0], c * fa[1] + s * fa[2], -s * fa[1] + c * fa[2] };
         const bool lost = hole_at >= 0 && t >= hole_at && t < hole_at + hole_us;
-        if (!lost) {
+        if (fc_hz > 0) {
+            if (t >= fc_next) {
+                // Betaflight's x forward, y left, z up: from the aircraft's x right, y down, z forward.
+                FcAnswer q;
+                const double bw[3] = { wa[2], -wa[0], -wa[1] }, bf[3] = { fa[2], -fa[0], -fa[1] };
+                for (int i = 0; i < 3; i++) {
+                    q.gyro[i] = (int16_t)std::lround(bw[i] * fc_gyro_per_dps);
+                    q.acc[i] = (int16_t)std::lround(bf[i] * acc_1g);
+                }
+                // To the ground with the next radio frame (8.3 ms apart), 2-8 ms on.
+                std::uniform_int_distribution<int> lat(2000, 8000);
+                q.rx = ((t + 2000) / 8333 + 1) * 8333 + lat(rng);
+                if (!lost) fc_air.push_back(q);
+                // kestrel-air's slots: 80 a second at 50 Hz (12.5 ms), the IMU in one or two.
+                std::uniform_int_distribution<int> slot(0, 1);
+                const int64_t base = 1000000 / fc_hz;
+                fc_next = t + (fc_hz == 50 ? (slot(rng) ? 25000 : 12500) : base);
+                if (fc_hz == 50 && fc_next - t == 12500 && slot(rng)) fc_next = t + 25000;
+            }
+            for (size_t i = 0; i < fc_air.size();) {
+                if (fc_air[i].rx > t) { i++; continue; }
+                const FcAnswer q = fc_air[i];
+                fc_air.erase(fc_air.begin() + (long)i);
+                if (det && fc) {
+                    int64_t ts;
+                    double w2[3], a2[3];
+                    fc->convert(q.rx, q.acc, q.gyro, &ts, w2, a2);
+                    det->sample(ts, w2, a2);
+                    Trick tr;
+                    while (det->take(&tr)) got.push_back(tr);
+                }
+                if (tricks) tricks->sample_fc(q.rx, q.acc, q.gyro);
+            }
+        } else if (!lost) {
             if (det) {
                 det->sample(t, wc, ac);
                 Trick tr;
@@ -134,6 +178,8 @@ bool none(const Sim& s) {
 }
 
 // A fresh detector on the ground for a second (down known), then airborne, hovering.
+// FcFlight: the same, read from the flight controller's IMU at hz (the Lite+).
+struct FcFlight;
 struct Flight {
     TrickDetector det;
     Sim sim;
@@ -146,6 +192,80 @@ struct Flight {
         sim.hold(500);
     }
 };
+
+struct FcFlight {
+    TrickDetector det;
+    motion::FcImuFeed feed;
+    Sim sim;
+    explicit FcFlight(int hz, int acc_1g = 512) {
+        det.set_cam_tilt(0);
+        sim.det = &det;
+        sim.fc = &feed;
+        sim.tilt = 0;
+        sim.fc_hz = hz;
+        sim.acc_1g = acc_1g;
+        sim.vib_g = 0.05;                 // Betaflight's accelerometer is filtered
+        sim.hold(1000);
+        sim.takeoff();
+        sim.hold(500);
+    }
+};
+
+// The tricks, flown from a hover on a fresh flight of type F: each the trick it should be.
+template <typename F, typename... A>
+int fly_all(const char* what, A... args) {
+    int bad = 0;
+    auto one = [&](const char* name, auto fly) {
+        F f(args...);
+        fly(f.sim);
+        f.sim.settle();
+        if (name ? !only(f.sim, name) : !none(f.sim)) {
+            std::printf("  (%s: %s)\n", what, name ? name : "nothing");
+            bad++;
+        }
+    };
+    one("BACKFLIP", [](Sim& s) { s.spin(TrickDetector::kPitch, 360, 800); });
+    one("FRONT FLIP", [](Sim& s) { s.spin(TrickDetector::kPitch, -360, 700); });
+    one("DOUBLE BACKFLIP", [](Sim& s) { s.spin(TrickDetector::kPitch, 720, 900); });
+    one("BACKFLIP", [](Sim& s) { s.spin(TrickDetector::kPitch, 360, 1200); });
+    one("ROLL", [](Sim& s) { s.spin(TrickDetector::kRoll, 360, 900); });
+    one("TRIPLE ROLL", [](Sim& s) { s.spin(TrickDetector::kRoll, -1080, 1000); });
+    one("DOUBLE ROLL", [](Sim& s) { s.spin(TrickDetector::kRoll, 720, 1500); });
+    one("DOUBLE YAW SPIN", [](Sim& s) { s.spin(TrickDetector::kYaw, 720, 600); });
+    one("INVERTED YAW SPIN", [](Sim& s) {
+        s.spin(TrickDetector::kRoll, 180, 500);
+        s.hold(200, 0.2);
+        s.spin(TrickDetector::kYaw, 360, 500, 0.2);
+        s.hold(200, 0.2);
+        s.spin(TrickDetector::kRoll, 180, 500);
+    });
+    one("POWER LOOP", [](Sim& s) { s.spin(TrickDetector::kPitch, 360, 200, 2.0); });
+    one("BARREL ROLL", [](Sim& s) { s.turn(180, 0, 300, 1240, 1.2); });
+    one("DOUBLE TRIPPY SPIN", [](Sim& s) { s.turn(0, 700, 350, 1060); });
+    one("SPLIT-S", [](Sim& s) {
+        s.spin(TrickDetector::kRoll, -180, 500);
+        s.spin(TrickDetector::kPitch, 180, 250, 1.5);
+    });
+    one(nullptr, [](Sim& s) { s.spin(TrickDetector::kYaw, 360, 90, 1.0); });
+    one("ORBIT", [](Sim& s) { s.orbit(70, 150, 3000); });
+    one(nullptr, [](Sim& s) { s.spin(TrickDetector::kPitch, 280, 800); });
+    // A quick wave a quarter of the way round and back, about each axis (a quad turned in the
+    // hand): nothing.
+    one(nullptr, [](Sim& s) {
+        for (int ax = 0; ax < 3; ax++) {
+            s.spin(ax, 90, 500);
+            s.spin(ax, -90, 500);
+            s.hold(300, 1.0);
+        }
+    });
+    one(nullptr, [](Sim& s) {
+        for (int k = 0; k < 10; k++) {
+            s.turn(60 * std::sin(k), 80, 70 * std::cos(k * 1.7), 300, 1.1);
+            s.turn(-60 * std::sin(k), -40, -70 * std::cos(k * 1.7), 300, 1.1);
+        }
+    });
+    return bad;
+}
 
 }  // namespace
 
@@ -212,8 +332,41 @@ int main() {
         CHECK(only(f.sim, "POWER LOOP") && f.sim.got[0].points == 200);
     }
     // A steep orbit pitches the aircraft round as much, but about the vertical: nothing.
-    { Flight f; f.sim.orbit(70, 150, 3000); f.sim.settle(); CHECK(none(f.sim)); }
-    { Flight f; f.sim.orbit(-80, 200, 2500); f.sim.settle(); CHECK(none(f.sim)); }
+    // ...and as it goes all the way round, banked: an orbit.
+    { Flight f; f.sim.orbit(70, 150, 3000); f.sim.settle(); CHECK(only(f.sim, "ORBIT")); }
+    { Flight f; f.sim.orbit(-80, 200, 2500); f.sim.settle(); CHECK(only(f.sim, "ORBIT") && f.sim.got[0].dir == -1); }
+    // Not all the way round, or flat: no orbit.
+    { Flight f; f.sim.orbit(50, 100, 2500); f.sim.settle(); CHECK(none(f.sim)); }
+    { Flight f; f.sim.spin(TrickDetector::kYaw, 400, 120, 1.0); f.sim.settle(); CHECK(none(f.sim)); }
+    // A half Matty: half a roll, then the nose pushed through half a loop.
+    {
+        Flight f;
+        f.sim.spin(TrickDetector::kRoll, 180, 500);
+        f.sim.spin(TrickDetector::kPitch, -180, 250, 1.0);
+        f.sim.settle();
+        CHECK(only(f.sim, "HALF MATTY"));
+    }
+    // An Immelmann: half a loop up, then half a roll upright.
+    {
+        Flight f;
+        f.sim.spin(TrickDetector::kPitch, 180, 250, 1.6);
+        f.sim.hold(150, 0.5);
+        f.sim.spin(TrickDetector::kRoll, 180, 500, 0.8);
+        f.sim.settle();
+        CHECK(only(f.sim, "IMMELMANN"));
+    }
+    // Half a loop up and half a roll, but the roll first: a split-S is not an Immelmann's.
+    // (The roll is from upright, the loop after it.) And a half loop alone: nothing.
+    { Flight f; f.sim.spin(TrickDetector::kPitch, 180, 250, 1.6); f.sim.hold(1500, 0.4); f.sim.settle(); CHECK(none(f.sim)); }
+    // A sideways flip: on its side, a full flip, back.
+    {
+        Flight f;
+        f.sim.spin(TrickDetector::kRoll, 90, 300);
+        f.sim.spin(TrickDetector::kPitch, 360, 800);
+        f.sim.spin(TrickDetector::kRoll, -90, 300);
+        f.sim.settle();
+        CHECK(only(f.sim, "SIDEWAYS FLIP"));
+    }
     // A barrel roll: a slow roll, the nose pulled up through it.
     {
         Flight f;
@@ -330,12 +483,110 @@ int main() {
         f.sim.hold(400, 1.0);
         f.sim.orbit(65, 160, 2500);
         f.sim.settle();
-        CHECK(f.sim.names() == (std::vector<std::string>{ "ROLL", "FRONT FLIP", "SPLIT-S", "POWER LOOP", "TRIPLE YAW SPIN" }));
-        if (f.sim.names().size() != 5) for (const std::string& n : f.sim.names()) std::printf("  got %s\n", n.c_str());
+        CHECK(f.sim.names() == (std::vector<std::string>{ "ROLL", "FRONT FLIP", "SPLIT-S", "POWER LOOP", "TRIPLE YAW SPIN", "ORBIT" }));
+        if (f.sim.names().size() != 6) for (const std::string& n : f.sim.names()) std::printf("  got %s\n", n.c_str());
     }
     // The camera tilted 40 degrees: a yaw spin is still a yaw spin, a roll a roll.
     { Flight f(40.0); f.sim.spin(TrickDetector::kYaw, 360, 600); f.sim.settle(); CHECK(only(f.sim, "YAW SPIN")); }
     { Flight f(40.0); f.sim.spin(TrickDetector::kRoll, 360, 800); f.sim.settle(); CHECK(only(f.sim, "ROLL")); }
+
+    // The trick library: each entry's script, flown through the detector - from the camera's IMU
+    // and from the flight controller's at 50 a second - is that entry's trick, once.
+    for (const motion::TrickMove& m : motion::trick_moves()) {
+        char want[32];
+        motion::trick_move_name(m, want, sizeof(want));
+        auto fly = [&](Sim& s) {
+            for (const motion::MoveSeg& g : m.segs) s.turn(g.pitch, g.yaw, g.roll, g.ms, g.thrust, 40);
+            s.settle();
+        };
+        { Flight f; fly(f.sim); if (!only(f.sim, want)) { std::printf("  (library, camera IMU: %s)\n", want); fails++; } }
+        { FcFlight f(50); fly(f.sim); if (!only(f.sim, want)) { std::printf("  (library, FC IMU: %s)\n", want); fails++; } }
+        CHECK(motion::trick_move_index(m.kind, m.dir) == (int)(&m - &motion::trick_moves()[0]));
+    }
+    CHECK(motion::trick_moves().size() == 13);
+    CHECK(motion::trick_move_goal(0) == 1 && motion::trick_move_goal(1) == 5 && motion::trick_move_goal(23) == 25);
+    CHECK(motion::trick_move_goal(250) == 500 && motion::trick_move_goal(612) == 750);
+    CHECK(motion::trick_move_level(motion::trick_moves()[0]) == 0 && motion::trick_move_level(motion::trick_moves()[7]) == 2);
+    CHECK(motion::trick_move_index(TrickKind::kFlip, -1) == 1 && motion::trick_move_index(TrickKind::kPowerLoop, -1) == 5);
+    // Its animation: a backflip ends level, upside down halfway; a yaw spin stays upright; a power
+    // loop climbs and comes back round.
+    {
+        const std::vector<motion::TrickMove>& k = motion::trick_moves();
+        std::vector<motion::MovePose> v = motion::fly_move(k[0], 60);
+        float min_up = 1;
+        for (const motion::MovePose& q : v) min_up = std::min(min_up, q.R[4]);
+        CHECK(min_up < -0.95f && v.back().R[4] > 0.98f && std::fabs(v.back().R[8] - 1) < 0.03f);
+        v = motion::fly_move(k[3], 60);
+        min_up = 1;
+        for (const motion::MovePose& q : v) min_up = std::min(min_up, q.R[4]);
+        CHECK(min_up > 0.999f);
+        v = motion::fly_move(k[5], 60);
+        float top = 0;
+        for (const motion::MovePose& q : v) top = std::max(top, q.p[1]);
+        CHECK(top > 4 && std::fabs(v.back().p[1]) < 1.0f && v.back().R[4] > 0.98f);
+        CHECK(std::fabs((float)v.size() - 60 * 2.94f) < 2);
+    }
+
+    // The same tricks read from the flight controller's IMU, as on the Lite+: 50 a second (the
+    // default), on kestrel-air's uneven slots, arriving in bursts; with a 1024-a-g accelerometer
+    // too (learned when still).
+    CHECK(fly_all<Flight>("camera IMU") == 0);
+    CHECK(fly_all<FcFlight>("FC IMU, 50 a second", 50) == 0);
+    CHECK(fly_all<FcFlight>("FC IMU, 50 a second, 1024 a g", 50, 1024) == 0);
+    {
+        // 20 a second (a kestrel-air before --fc-imu-hz): reported, not required.
+        const int bad = fly_all<FcFlight>("FC IMU, 20 a second", 20);
+        std::printf("FC IMU at 20 a second: %d of 19 wrong\n", bad);
+    }
+    // The gyro's units by firmware: Betaflight's counts (16.4 a deg/s), INAV's deg/s - and a flip
+    // read right in each.
+    CHECK(motion::FcImuFeed::gyro_per_dps("BTFL") == 16.4 && motion::FcImuFeed::gyro_per_dps("EMUF") == 16.4);
+    CHECK(motion::FcImuFeed::gyro_per_dps("INAV") == 1.0 && motion::FcImuFeed::gyro_per_dps("????") == 16.4);
+    {
+        FcFlight f(50);
+        f.sim.fc_gyro_per_dps = 1.0;            // INAV
+        f.feed.set_gyro_per_dps(1.0);
+        f.sim.spin(TrickDetector::kRoll, 360, 900);
+        f.sim.settle();
+        CHECK(only(f.sim, "ROLL") && std::fabs(f.sim.got[0].deg - 360) < 40);
+        f.feed.reset();
+        CHECK(f.feed.gyro_per_dps() == 1.0);    // kept across a reset
+    }
+    // The feed's clock: bursts put back as far apart as they come on average, the scale learned.
+    {
+        FcFlight f(50, 1024);
+        CHECK(f.feed.period_us() > 18000 && f.feed.period_us() < 24000 && f.feed.acc_1g() == 1024);   // the slots average 22 ms
+        double d[3];
+        CHECK(f.det.down(d) && std::fabs(d[1] - 1.0) < 0.05);
+    }
+    // Through the facade: the flight controller's samples score; while the camera's IMU sends
+    // they are ignored (one or the other), and back on the camera's its tilt is used again.
+    {
+        motion::Tricks& tk = motion::Tricks::get();
+        tk.test_reset();
+        tk.set_cam_tilt(25.0);
+        Sim sim;
+        sim.tricks = &tk;
+        sim.tilt = 0;
+        sim.fc_hz = 50;
+        sim.vib_g = 0.05;
+        sim.hold(1000);
+        sim.takeoff();
+        sim.hold(500);
+        sim.spin(TrickDetector::kRoll, 360, 900);
+        sim.settle();
+        motion::TrickView v = tk.view(sim.t / 1000);
+        CHECK(v.have_last && v.last.kind == TrickKind::kRoll);
+        // The library's record: one ROLL landed, entry 2 to save, once.
+        CHECK(tk.move_stat(2).landed == 1 && tk.move_stat(2).turns == 1 && tk.move_stat(0).landed == 0);
+        CHECK(tk.take_move_stats_to_save() == (1u << 2) && tk.take_move_stats_to_save() == 0);
+        // A camera sample now: the FC's are ignored for a second.
+        const double w0[3] = {0, 0, 0}, a0[3] = {0, -1, 0};
+        tk.sample(sim.t, w0, a0, sim.t / 1000);
+        sim.spin(TrickDetector::kPitch, 360, 900);
+        sim.settle();
+        CHECK(tk.view(sim.t / 1000).last.kind == TrickKind::kRoll);
+    }
 
     // ---- the score ----
     {

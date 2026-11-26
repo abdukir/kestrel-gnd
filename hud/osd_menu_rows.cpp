@@ -656,6 +656,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
             {"Dynamic HUD", 1, "Let the panels move with the aircraft."},
             // Help is built live by menu_help_text: the best flight so far.
             {"Trick Score", 1, ""},
+            {"Trick Library", 3, "Every trick the score reads: a quad flying it, how it is flown, its points, "
+                                 "and how often you have landed it.", "ENTER: OPEN"},
             {"Debug Info", 1, "A line of radio details under the right panel, for field "
                               "tests: the radio's frame, and the mode it means."}
         };

@@ -407,6 +407,13 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
         }
         px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
     }
+    // HUD > Trick Library: a page over the whole picture, animated for as long as it shows.
+    if (ui_lib_ > 0.003f) {
+        draw_trick_library(W, H, (float)px, (float)py, (float)pw, (float)ph, ui_lib_);
+        phase_lock_.store(true, std::memory_order_relaxed);
+        signal_render(prof::kWakeAnim);
+        px_begin(W, H, px + pw * 0.5f, py + ph * 0.5f, 1.0f, 1.0f);
+    }
     px_flush();
 }
 

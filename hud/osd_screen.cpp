@@ -165,6 +165,66 @@ float OSD::px_text(const char* s, float x, float baseline, float font_px, int al
     return canvas_->text_quad(s, x, px_H_ - (baseline + 0.25f * scale), scale, align, c, a);
 }
 
+float OSD::px_text_fx(const char* s, float x, float baseline, float font_px, int align, const float* c, float a,
+                      const float* glow, float glow_a) {
+    static const float kDark[3] = { 0.0f, 0.03f, 0.055f };
+    static const float kDir[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+                                      { 0.71f, 0.71f }, { -0.71f, 0.71f }, { 0.71f, -0.71f }, { -0.71f, -0.71f } };
+    if (!s || !s[0] || a * px_a_ <= 0.003f) return 0.0f;
+    if (glow && glow_a > 0.0f) {
+        const float g = font_px * 0.12f;
+        for (const auto& d : kDir) px_text(s, x + d[0] * g, baseline + d[1] * g, font_px, align, glow, a * glow_a * 0.16f);
+    }
+    const float r = std::max(1.5f, font_px * 0.06f);
+    for (const auto& d : kDir) px_text(s, x + d[0] * r, baseline + d[1] * r, font_px, align, kDark, a * 0.7f);
+    return px_text(s, x, baseline, font_px, align, c, a);
+}
+
+void OSD::px_glow(float x, float y, float r, const float* c, float a) {
+    a *= px_a_;
+    if (a <= 0.003f || r <= 0.5f) return;
+    const int n = 20;
+    for (int i = 0; i < n; i++) {
+        const float a0 = i * 6.2831853f / n, a1 = (i + 1) * 6.2831853f / n;
+        px_vertex(x, y, c, a);
+        px_vertex(x + r * std::cos(a0), y + r * std::sin(a0), c, 0.0f);
+        px_vertex(x + r * std::cos(a1), y + r * std::sin(a1), c, 0.0f);
+    }
+}
+
+void OSD::px_line(float x0, float y0, float x1, float y1, float w, const float* c, float a) {
+    const float dx = x1 - x0, dy = y1 - y0, l = std::sqrt(dx * dx + dy * dy);
+    if (l < 0.01f) return;
+    const float nx = -dy / l * w * 0.5f, ny = dx / l * w * 0.5f;
+    const float p[8] = { x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny };
+    px_quad(p, c, a);
+}
+
+void OSD::px_arc(float x, float y, float r, float thick, float a0, float a1, const float* c, float a) {
+    if (a1 < a0) std::swap(a0, a1);
+    const int n = std::max(2, (int)((a1 - a0) / 0.1f));
+    const float h = thick * 0.5f;
+    for (int i = 0; i < n; i++) {
+        const float t0 = a0 + (a1 - a0) * i / n, t1 = a0 + (a1 - a0) * (i + 1) / n;
+        const float p[8] = { x + (r - h) * std::cos(t0), y + (r - h) * std::sin(t0), x + (r - h) * std::cos(t1), y + (r - h) * std::sin(t1),
+                             x + (r + h) * std::cos(t1), y + (r + h) * std::sin(t1), x + (r + h) * std::cos(t0), y + (r + h) * std::sin(t0) };
+        px_quad(p, c, a);
+    }
+}
+
+void OSD::px_edge_glow(float x, float y, float w, float h, float d, const float* c, float a) {
+    a *= px_a_;
+    if (a <= 0.003f) return;
+    // Each edge a strip from a (outside) to nothing (inside), mitred at the corners.
+    const float o[4][2] = { { x, y }, { x + w, y }, { x + w, y + h }, { x, y + h } };
+    const float i[4][2] = { { x + d, y + d }, { x + w - d, y + d }, { x + w - d, y + h - d }, { x + d, y + h - d } };
+    for (int k = 0; k < 4; k++) {
+        const int m = (k + 1) % 4;
+        px_vertex(o[k][0], o[k][1], c, a); px_vertex(o[m][0], o[m][1], c, a); px_vertex(i[m][0], i[m][1], c, 0.0f);
+        px_vertex(o[k][0], o[k][1], c, a); px_vertex(i[m][0], i[m][1], c, 0.0f); px_vertex(i[k][0], i[k][1], c, 0.0f);
+    }
+}
+
 // A word on a small plate, top-left at (x, y). Outlined: a frame in bg and the
 // word in bg, nothing filled. Returns the width.
 float OSD::px_pill(const char* s, float x, float y, float font_px, const float* bg, const float* fg,

@@ -1,8 +1,10 @@
 #include "motion/tricks.hpp"
+#include "motion/trick_moves.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace motion {
@@ -38,6 +40,15 @@ constexpr double kSpinMeanDps = 150.0, kSpinPeakDps = 250.0;
 constexpr double kLoopMaxDps = 320.0, kLoopMinSecs = 1.2;
 // A barrel roll: one slow roll with the nose pulled up through it.
 constexpr double kBarrelMaxDps = 450.0, kBarrelMinSecs = 0.7, kBarrelPitchDeg = 120.0;
+// A sideways flip: a flip with down along the wings (|down x|) this much of the way, and quick -
+// a steep orbit is on its side too, pitching round the vertical, but at an orbit's pace.
+constexpr double kSideDown = 0.7, kSideMinDps = 300.0;
+// An orbit: turning one way about the vertical faster than kOrbitDps (through pauses up to
+// kOrbitPauseUs), all the way round, banked kOrbitTilt..kOrbitTiltMax degrees on average and slower
+// than a spin; at least kOrbitMinSecs.
+constexpr double kOrbitDps = 20.0, kOrbitMaxDps = 240.0;
+constexpr int64_t kOrbitPauseUs = 400000;
+constexpr double kOrbitTilt = 20.0, kOrbitTiltMax = 110.0, kOrbitMinSecs = 1.5;
 
 // Down, from the accelerometer, while the aircraft hangs still at 1 g (smoothed against the
 // motors' vibration first): followed by the gyro the rest of the time.
@@ -55,10 +66,16 @@ bool is_half_roll(const TrickDetector::Run& r) {
     return r.axis == TrickDetector::kRoll && half_of(r.deg);
 }
 
-// j is the half loop that may follow half roll m in a split-S.
+bool is_half_loop(const TrickDetector::Run& r) {
+    return r.axis == TrickDetector::kPitch && half_of(r.deg);
+}
+
+// j is the half loop that may follow half roll m (a split-S, a half Matty), or the half roll
+// that may follow half loop m (an Immelmann).
 bool follows_half_roll(const TrickDetector::Run& m, const TrickDetector::Run& j) {
-    return is_half_roll(m) && j.axis == TrickDetector::kPitch && j.t0 >= m.t0 &&
-           j.t0 <= m.t1 + kSplitGapUs;
+    if (is_half_roll(m) && j.axis == TrickDetector::kPitch) return j.t0 >= m.t0 && j.t0 <= m.t1 + kSplitGapUs;
+    if (is_half_loop(m) && j.axis == TrickDetector::kRoll) return j.t0 >= m.t0 && j.t0 <= m.t1 + kSplitGapUs;
+    return false;
 }
 
 // v turned by `ang` radians about unit axis k (Rodrigues).
@@ -90,6 +107,10 @@ int trick_points(TrickKind kind, int turns) {
         case TrickKind::kBarrelRoll:      base = 150; break;
         case TrickKind::kTrippySpin:      base = 300; break;
         case TrickKind::kSplitS:          base = 120; break;
+        case TrickKind::kHalfMatty:       base = 150; break;
+        case TrickKind::kImmelmann:       base = 150; break;
+        case TrickKind::kOrbit:           base = 50;  break;
+        case TrickKind::kSideFlip:        base = 150; break;
     }
     const int n = std::max(1, turns);
     const double p = base * n * (1.0 + 0.5 * (n - 1));
@@ -107,6 +128,10 @@ void trick_name(TrickKind kind, int turns, int dir, char* out, size_t cap) {
         case TrickKind::kBarrelRoll:      what = "BARREL ROLL"; break;
         case TrickKind::kTrippySpin:      what = "TRIPPY SPIN"; break;
         case TrickKind::kSplitS:          what = "SPLIT-S"; break;
+        case TrickKind::kHalfMatty:       what = "HALF MATTY"; break;
+        case TrickKind::kImmelmann:       what = "IMMELMANN"; break;
+        case TrickKind::kOrbit:           what = "ORBIT"; break;
+        case TrickKind::kSideFlip:        what = "SIDEWAYS FLIP"; break;
     }
     static const char* kTimes[] = { "", "", "DOUBLE ", "TRIPLE ", "QUAD " };
     if (turns <= 4) snprintf(out, cap, "%s%s", kTimes[std::max(turns, 0)], what);
@@ -123,6 +148,7 @@ void TrickDetector::set_cam_tilt(double deg) {
 void TrickDetector::reset(bool down) {
     for (Track& k : track_) k = Track();
     pending_.clear();
+    orbit_ = Orbit();
     have_last_ = false;
     rest_us_ = 0;
     if (down) {
@@ -157,6 +183,7 @@ void TrickDetector::sample(int64_t t, const double wc[3], const double ac[3]) {
         // Too long a hole to bridge: whatever was turning is lost. Down is kept, to be set
         // again at the next still moment.
         for (int i = 0; i < 3; i++) if (track_[i].active) end_track(i);
+        end_orbit();
         for (Track& k : track_) { k.pre = 0; k.pre_sign = 0; }
         have_last_ = false;
     }
@@ -218,6 +245,7 @@ void TrickDetector::sample(int64_t t, const double wc[3], const double ac[3]) {
         cum_[i] += m[i] * dt;
     }
     for (int i = 0; i < 3; i++) step_track(i, m[i], dt, t, before);
+    if (down_known_) step_orbit(m, dt, t);
     for (int i = 0; i < 3; i++) last_w_[i] = w[i];
     last_t_ = t;
     resolve(t);
@@ -254,7 +282,7 @@ void TrickDetector::step_track(int a, double v, double dt, int64_t t, const doub
             k.r.min_down_y = down_[1];
             k.deg = k.pre;
             for (int i = 0; i < 3; i++) { k.cum0[i] = k.pre_cum[i]; k.cum1[i] = cum_[i]; }
-            k.wsum = k.vsum = k.dsum = k.tsum = 0;
+            k.wsum = k.vsum = k.dsum = k.tsum = k.xsum = 0;
         }
         return;
     }
@@ -262,6 +290,7 @@ void TrickDetector::step_track(int a, double v, double dt, int64_t t, const doub
     k.deg += v * dt * r.sign;                   // its own way round, positive
     k.tsum += dt;
     k.dsum += down_[1] * dt;
+    k.xsum += std::fabs(down_[0]) * dt;
     k.wsum += mag * dt;
     k.vsum += std::fabs(down_[a]) * mag * dt;
     r.min_down_y = std::min(r.min_down_y, down_[1]);
@@ -281,6 +310,43 @@ void TrickDetector::step_track(int a, double v, double dt, int64_t t, const doub
     }
 }
 
+// The turn about the vertical (w . down: + to the right, seen from above), for an orbit.
+void TrickDetector::step_orbit(const double w[3], double dt, int64_t t) {
+    Orbit& o = orbit_;
+    const double v = w[0] * down_[0] + w[1] * down_[1] + w[2] * down_[2];
+    const double mag = std::fabs(v);
+    const int s = v > 0 ? 1 : -1;
+    if (o.active && mag > kOrbitDps && s != o.sign) end_orbit();     // turning back
+    if (!o.active) {
+        if (mag <= kOrbitDps) return;
+        o = Orbit();
+        o.active = true;
+        o.sign = s;
+        o.t0 = o.t1 = t;
+    }
+    if (mag > kOrbitDps) {
+        o.deg += mag * dt;
+        o.t1 = t;
+        o.peak = std::max(o.peak, mag);
+        // How far over: the angle between the aircraft's down and the world's.
+        o.tilt_sum += std::acos(std::max(-1.0, std::min(1.0, down_[1]))) * kDeg * dt;
+        o.tsum += dt;
+    } else if (t - o.t1 > kOrbitPauseUs) {
+        end_orbit();
+    }
+}
+
+void TrickDetector::end_orbit() {
+    Orbit o = orbit_;
+    orbit_ = Orbit();
+    if (!o.active || o.tsum <= 0) return;
+    const double secs = (o.t1 - o.t0) * 1e-6, tilt = o.tilt_sum / o.tsum;
+    const int n = turns_of(o.deg);
+    if (n < 1 || secs < kOrbitMinSecs || o.deg / secs > kOrbitMaxDps) return;
+    if (tilt < kOrbitTilt || tilt > kOrbitTiltMax) return;      // flat is a turn; over the top, not one
+    emit(TrickKind::kOrbit, n, o.sign, o.t0, o.t1, o.peak, o.deg);
+}
+
 void TrickDetector::end_track(int a) {
     Track& k = track_[a];
     if (!k.active) return;
@@ -289,6 +355,7 @@ void TrickDetector::end_track(int a) {
     r.deg = std::max(0.0, k.deg);
     for (int i = 0; i < 3; i++) r.other[i] = k.cum1[i] - k.cum0[i];
     r.mean_down_y = k.tsum > 0 ? k.dsum / k.tsum : r.down_y0;
+    r.mean_side = k.tsum > 0 ? k.xsum / k.tsum : 0;
     r.vert = k.wsum > 0 ? k.vsum / k.wsum : 0;
     pending_.push_back(r);
 }
@@ -320,7 +387,7 @@ void TrickDetector::resolve(int64_t now) {
         int64_t reach = 0, settled = 0;
         for (size_t j = 0; j < pending_.size(); j++) {
             if (!in[j]) continue;
-            const bool half = is_half_roll(pending_[j]);
+            const bool half = is_half_roll(pending_[j]) || is_half_loop(pending_[j]);
             reach = std::max(reach, pending_[j].t1 + (half ? kSplitGapUs : 0));
             settled = std::max(settled, pending_[j].t1 + (half ? kSplitGapUs + kSettleUs : kSettleUs));
         }
@@ -393,17 +460,33 @@ void TrickDetector::classify(std::vector<Run>& g) {
                 used[p] = true;
         emit(TrickKind::kBarrelRoll, 1, r.sign, r.t0, r.t1, r.peak, r.deg);
     }
+    // An Immelmann: half a loop from upright pulling the nose up (over the top), then half a roll
+    // back upright, starting before the loop is done or soon after.
+    for (size_t p = 0; p < g.size(); p++) {
+        const Run& q = g[p];
+        if (used[p] || !is_half_loop(q) || q.sign < 0 || (q.known && q.down_y0 < 0.3)) continue;
+        for (size_t j = 0; j < g.size(); j++) {
+            const Run& r = g[j];
+            if (used[j] || !is_half_roll(r) || (r.known && r.down_y0 > -0.3)) continue;
+            if (r.t0 < q.t0 + (q.t1 - q.t0) * 4 / 10 || r.t0 > q.t1 + kSplitGapUs) continue;
+            used[j] = used[p] = true;
+            emit(TrickKind::kImmelmann, 1, q.sign, q.t0, r.t1, std::max(r.peak, q.peak), r.deg + q.deg);
+            break;
+        }
+    }
     // A split-S: half a roll from upright, then half a loop pulling the nose up (down, in the
-    // world) - starting before the roll is done or soon after.
+    // world) - starting before the roll is done or soon after. Pushing the nose through instead
+    // (forward, under) is a half Matty: out flying backwards.
     for (size_t j = 0; j < g.size(); j++) {
         const Run& r = g[j];
         if (used[j] || !is_half_roll(r) || (r.known && r.down_y0 < 0.3)) continue;
         for (size_t p = 0; p < g.size(); p++) {
             const Run& q = g[p];
-            if (used[p] || q.axis != kPitch || q.sign < 0 || q.deg < 120.0 || turns_of(q.deg) >= 1) continue;
+            if (used[p] || q.axis != kPitch || q.deg < 120.0 || turns_of(q.deg) >= 1) continue;
             if (q.t0 < r.t0 + (r.t1 - r.t0) * 4 / 10 || q.t0 > r.t1 + kSplitGapUs) continue;
             used[j] = used[p] = true;
-            emit(TrickKind::kSplitS, 1, r.sign, r.t0, q.t1, std::max(r.peak, q.peak), r.deg + q.deg);
+            emit(q.sign > 0 ? TrickKind::kSplitS : TrickKind::kHalfMatty, 1, r.sign, r.t0, q.t1,
+                 std::max(r.peak, q.peak), r.deg + q.deg);
             break;
         }
     }
@@ -424,6 +507,12 @@ void TrickDetector::classify(std::vector<Run>& g) {
                 emit(TrickKind::kRoll, n, r.sign, r.t0, r.t1, r.peak, r.deg);
                 break;
             case kPitch:
+                // On its side the whole way: the flip turns about the vertical - a sideways flip,
+                // not the orbit the next test would take it for.
+                if (r.known && r.mean_side > kSideDown && r.rate() >= kSideMinDps) {
+                    emit(TrickKind::kSideFlip, n, r.sign, r.t0, r.t1, r.peak, r.deg);
+                    break;
+                }
                 // Pitching round while banked steeply is turning about the vertical (an orbit, a
                 // carve): it never goes over the top. A flip or a loop does.
                 if (r.known && (r.vert > 0.6 || r.min_down_y > 0.0)) break;
@@ -506,15 +595,95 @@ void Tricks::watch(bus::Waker* w) {
     waker_ = w;
 }
 
+void FcImuFeed::convert(int64_t rx_us, const int16_t acc[3], const int16_t gyro[3], int64_t* t_us, double w[3],
+                        double a[3]) {
+    if (!have_ || rx_us - last_rx_ > kResyncUs || rx_us < last_rx_) {
+        t_ = rx_us;
+        have_ = true;
+    } else {
+        // The rate they come at: the mean gap, bursts and all - straight for the first few,
+        // then slowly.
+        const double gap = (double)(rx_us - last_rx_);
+        n_++;
+        period_ += (gap - period_) / (n_ < 16 ? n_ : 32);
+        if (period_ < 5000) period_ = 5000;
+        const double pred = (double)t_ + period_;
+        const double err = (double)rx_us - pred;
+        if (std::fabs(err) > kResyncUs) t_ = rx_us;
+        else t_ = (int64_t)(pred + 0.05 * err);
+    }
+    last_rx_ = rx_us;
+    *t_us = t_;
+    // Still: the accelerometer's length is 1 g, and says which scale it is in.
+    const double still = 10 * gyro_per_dps_;
+    if (std::abs(gyro[0]) < still && std::abs(gyro[1]) < still && std::abs(gyro[2]) < still) {
+        const double m = std::sqrt((double)acc[0] * acc[0] + (double)acc[1] * acc[1] + (double)acc[2] * acc[2]);
+        for (int g : { 256, 512, 1024, 2048, 4096 })
+            if (std::fabs(m / g - 1.0) < 0.15) acc_1g_ = g;
+    }
+    // Betaflight's x forward, y left, z up into the camera's x right, y down, z forward - as the
+    // reactive HUD takes its rates (MspOsd::fc_rate_locked).
+    const double r = kPi / 180.0 / gyro_per_dps_;
+    w[0] = -gyro[1] * r;
+    w[1] = -gyro[2] * r;
+    w[2] = gyro[0] * r;
+    a[0] = -(double)acc[1] / acc_1g_;
+    a[1] = -(double)acc[2] / acc_1g_;
+    a[2] = (double)acc[0] / acc_1g_;
+}
+
+double FcImuFeed::gyro_per_dps(const char variant[4]) {
+    if (!std::memcmp(variant, "INAV", 4)) return 1.0;
+    return kGyroPerDps;
+}
+
+void Tricks::set_fc_gyro_per_dps(double g) {
+    std::lock_guard<std::mutex> l(mu_);
+    fc_feed_.set_gyro_per_dps(g);
+}
+
 void Tricks::sample(int64_t t_us, const double w_cam[3], const double a_cam[3], int64_t rx_ms) {
     if (!enabled()) return;
     std::lock_guard<std::mutex> l(mu_);
+    last_cam_ms_ = rx_ms;
+    if (fc_) {
+        fc_ = false;
+        det_.reset(true);
+        det_.set_cam_tilt(cam_tilt_);
+    }
+    sample_locked(t_us, w_cam, a_cam, rx_ms);
+}
+
+void Tricks::sample_fc(int64_t rx_us, const int16_t acc[3], const int16_t gyro[3]) {
+    if (!enabled()) return;
+    std::lock_guard<std::mutex> l(mu_);
+    const int64_t rx_ms = rx_us / 1000;
+    if (last_cam_ms_ >= 0 && rx_ms - last_cam_ms_ < 1000) return;     // the camera's is sending
+    if (!fc_) {
+        fc_ = true;
+        det_.reset(true);
+        det_.set_cam_tilt(0);
+        fc_feed_.reset();                   // the firmware's gyro units kept
+    }
+    int64_t t;
+    double w[3], a[3];
+    fc_feed_.convert(rx_us, acc, gyro, &t, w, a);
+    sample_locked(t, w, a, rx_ms);
+}
+
+void Tricks::sample_locked(int64_t t_us, const double w_cam[3], const double a_cam[3], int64_t rx_ms) {
     det_.sample(t_us, w_cam, a_cam);
     bool any = false;
     Trick tr;
     while (det_.take(&tr)) {
         if (armed_ == 0 && mode() != kOn) continue;   // disarmed: in a hand, not flying
         score_.add(tr, rx_ms);
+        const int mi = trick_move_index(tr.kind, tr.dir);
+        if (mi >= 0 && mi < kMoves) {
+            moves_[mi].landed++;
+            moves_[mi].turns = std::max(moves_[mi].turns, tr.turns);
+            moves_dirty_ |= 1u << mi;
+        }
         last_ = tr;
         have_last_ = true;
         last_ms_ = rx_ms;
@@ -540,7 +709,8 @@ void Tricks::restart() {
 
 void Tricks::set_cam_tilt(double deg) {
     std::lock_guard<std::mutex> l(mu_);
-    det_.set_cam_tilt(deg);
+    cam_tilt_ = deg;
+    if (!fc_) det_.set_cam_tilt(deg);       // the flight controller's axes have no camera tilt
 }
 
 void Tricks::set_armed(int armed, int64_t now_ms) {
@@ -597,6 +767,23 @@ int Tricks::best() const {
     return score_.best();
 }
 
+void Tricks::set_move_stat(int i, MoveStat s) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (i >= 0 && i < kMoves) moves_[i] = s;
+}
+
+Tricks::MoveStat Tricks::move_stat(int i) const {
+    std::lock_guard<std::mutex> l(mu_);
+    return i >= 0 && i < kMoves ? moves_[i] : MoveStat();
+}
+
+unsigned Tricks::take_move_stats_to_save() {
+    std::lock_guard<std::mutex> l(mu_);
+    const unsigned m = moves_dirty_;
+    moves_dirty_ = 0;
+    return m;
+}
+
 bool Tricks::take_best_to_save(int* points) {
     std::lock_guard<std::mutex> l(mu_);
     if (!best_dirty_) return false;
@@ -649,9 +836,15 @@ void Tricks::test_reset() {
     score_ = TrickScore();
     mode_.store(kAuto);
     armed_ = -1;
+    fc_ = false;
+    cam_tilt_ = 0;
+    last_cam_ms_ = -1;
+    fc_feed_ = FcImuFeed();
     have_last_ = false;
     summary_ = false;
     best_dirty_ = false;
+    for (MoveStat& m : moves_) m = MoveStat();
+    moves_dirty_ = 0;
 }
 
 }  // namespace motion

@@ -37,6 +37,10 @@ enum class TrickKind : uint8_t {
     kBarrelRoll,        // a slow roll with the nose pulled up through it
     kTrippySpin,        // a yaw spin with a flip or a roll turning in it
     kSplitS,            // half a roll to inverted, then half a loop down, nose up
+    kHalfMatty,         // half a roll to inverted, then the nose pushed through half a loop: out backwards
+    kImmelmann,         // half a loop up, nose up, then half a roll back upright: out higher, facing back
+    kOrbit,             // a banked circle about the vertical, slower than a spin: dir the way round
+    kSideFlip,          // a quick turn about the pitch axis with the quad on its side
 };
 
 struct Trick {
@@ -87,6 +91,7 @@ public:
         bool known = false;             // down was known when it started
         double down_y0 = 0;             // down's y when it started: 1 upright, -1 inverted
         double min_down_y = 1, mean_down_y = 0;
+        double mean_side = 0;           // |down's x| over it: 1 on its side the whole way
         double vert = 0;                // how upright its axis stood (|down . axis|), by turning
         double secs() const { return (t1 - t0) * 1e-6; }
         double rate() const { const double s = secs(); return s > 0 ? deg / s : 0; }
@@ -103,13 +108,23 @@ private:
         int pre_sign = 0;
         int64_t pre_t0 = 0;
         double pre_cum[3] = {0, 0, 0};
-        double wsum = 0, vsum = 0, dsum = 0, tsum = 0;
+        double wsum = 0, vsum = 0, dsum = 0, tsum = 0, xsum = 0;
     };
     void step_track(int a, double v, double dt, int64_t t, const double before[3]);
     void end_track(int a);
     void resolve(int64_t now);
     void classify(std::vector<Run>& group);
     void emit(TrickKind kind, int turns, int dir, int64_t t0, int64_t t1, double peak, double deg);
+    // The turn about the vertical, for an orbit: slower than the runs start at, so followed apart.
+    struct Orbit {
+        bool active = false;
+        int sign = 0;
+        double deg = 0, peak = 0, tilt_sum = 0, tsum = 0, inv_sum = 0;
+        int64_t t0 = 0, t1 = 0;
+    };
+    void step_orbit(const double w[3], double dt, int64_t t);
+    void end_orbit();
+    Orbit orbit_;
 
     double tilt_c_ = 1, tilt_s_ = 0;
     int64_t last_t_ = 0;
@@ -190,6 +205,45 @@ struct TrickView {
     TrickScore::Flight ended;
 };
 
+// The flight controller's IMU (MSP_RAW_IMU), the trick reader's samples on a unit with no IMU
+// on its camera (the Lite+, the P1 Air): kestrel-air polls it 50 times a second (20 before
+// --fc-imu-hz), and the answers come over the radio with the rest of the MSP, in bursts. Each
+// answer is put back on an even clock (the rate they come at, learned; the answers' arrival
+// followed slowly), its rates turned into the camera's axes (Betaflight's are x forward, y left,
+// z up, the aircraft's after its board alignment: no camera tilt to take out) and its
+// accelerometer into g (Betaflight sends 512 or 1024 a g, by the sensor: learned when still).
+// The gyro's units depend on the firmware (MSP_FC_VARIANT, gyro_per_dps): Betaflight sends the
+// gyro chip's own counts (gyroRateDps: its deg/s over the chip's scale), 16.4 a deg/s for the
+// MPU, ICM and BMI270 chips at their +-2000 deg/s - measured on a Lite+, a single power loop by
+// hand read exactly 360 degrees at 16.4 - and about 14.3 for ST's LSM6DSO, which MSP does not
+// name (13% low: inside the 50 degrees a turn may be short). INAV sends deg/s (lrintf of its
+// gyroADCf). Taken as deg/s, Betaflight's made a wave of the wrist a flip.
+class FcImuFeed {
+public:
+    // One answer, when it came (steady clock, us): accelerometer raw, gyro deg/s. Out: the
+    // sample's time on the even clock, rates in rad/s and the specific force in g, camera axes.
+    void convert(int64_t rx_us, const int16_t acc[3], const int16_t gyro[3], int64_t* t_us, double w[3],
+                 double a[3]);
+    void reset() { const double g = gyro_per_dps_; *this = FcImuFeed(); gyro_per_dps_ = g; }
+    // The firmware's 4 letters (MSP_FC_VARIANT): its gyro units a deg/s. Betaflight's (and its
+    // forks', Emuflight's not checked) by default; INAV's 1.
+    static double gyro_per_dps(const char variant[4]);
+    void set_gyro_per_dps(double g) { gyro_per_dps_ = g > 0 ? g : kGyroPerDps; }
+    double gyro_per_dps() const { return gyro_per_dps_; }
+    double period_us() const { return period_; }
+    int acc_1g() const { return acc_1g_; }
+    static constexpr int64_t kResyncUs = 150000;   // further off the clock than this: a hole
+    static constexpr double kGyroPerDps = 16.4;   // Betaflight's MSP_RAW_IMU gyro units a deg/s
+
+private:
+    bool have_ = false;
+    int64_t t_ = 0, last_rx_ = 0;
+    int n_ = 0;
+    double period_ = 20000;
+    int acc_1g_ = 512;
+    double gyro_per_dps_ = kGyroPerDps;
+};
+
 class Tricks {
 public:
     static Tricks& get();
@@ -197,6 +251,11 @@ public:
     // ImuStream, every sample (see TrickDetector::sample), with when its batch arrived here
     // (steady clock, ms).
     void sample(int64_t t_us, const double w_cam[3], const double a_cam[3], int64_t rx_ms);
+    // MSP_RAW_IMU, each answer as it came (steady clock, us; see FcImuFeed). Ignored while the
+    // camera's IMU is sending: a unit has one or the other.
+    void sample_fc(int64_t rx_us, const int16_t acc[3], const int16_t gyro[3]);
+    // Its gyro's units, from the firmware's name (FcImuFeed::gyro_per_dps).
+    void set_fc_gyro_per_dps(double g);
     // ImuStream started over: runs in progress dropped.
     void restart();
     void set_cam_tilt(double deg);
@@ -214,6 +273,14 @@ public:
     int best() const;
     // A new best flight to save (settings: trick_best).
     bool take_best_to_save(int* points);
+    // The trick library's record: how many times each entry (trick_moves()) has landed, and the
+    // most turns it has landed with - kept in the settings, the changed ones handed out to save.
+    static constexpr int kMoves = 16;
+    struct MoveStat { int landed = 0, turns = 0; };
+    void set_move_stat(int i, MoveStat s);
+    MoveStat move_stat(int i) const;
+    // The entries changed since last asked, as a bit mask (bit i: entry i).
+    unsigned take_move_stats_to_save();
     // What the HUD draws; a combo whose time is up is banked first.
     TrickView view(int64_t now_ms);
     // Changes when the HUD has something new to show (a trick, a combo, a flight's end).
@@ -231,12 +298,19 @@ private:
     Tricks() = default;
     void changed();
     void end_flight(int64_t now_ms);
+    void sample_locked(int64_t t_us, const double w_cam[3], const double a_cam[3], int64_t rx_ms);
 
     mutable std::mutex mu_;
     TrickDetector det_;
     TrickScore score_;
     std::atomic<int> mode_{kAuto};
     int armed_ = -1;
+    // Where the samples come from: the camera's IMU, or the flight controller's (fc_, no camera
+    // tilt then). Switching drops what was turning.
+    bool fc_ = false;
+    double cam_tilt_ = 0;
+    int64_t last_cam_ms_ = -1;
+    FcImuFeed fc_feed_;
     bool have_last_ = false;
     Trick last_;
     int64_t last_ms_ = 0;
@@ -244,6 +318,8 @@ private:
     int64_t summary_ms_ = 0;
     TrickScore::Flight ended_;
     bool best_dirty_ = false;
+    MoveStat moves_[kMoves];
+    unsigned moves_dirty_ = 0;
     std::atomic<uint32_t> ver_{0};
     bus::Waker* waker_ = nullptr;
 };

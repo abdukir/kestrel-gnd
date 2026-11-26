@@ -178,6 +178,7 @@ void OSD::frame_timers() {
         }
         menu_open = false;
         menu_scan_open = false;
+        lib_open_ = false;
         ui_stage_ = 0;
         menu_focus = 0;
         printf("menu: closed - armed\n");
@@ -335,6 +336,15 @@ void OSD::frame_take(Frame& f) {
             settings_.set(hud::setting::trick_best, best);
             printf("hud: trick score %d, the best flight yet, saved\n", best);
         }
+        if (const unsigned changed = motion::Tricks::get().take_move_stats_to_save()) {
+            const std::vector<motion::TrickMove>& moves = motion::trick_moves();
+            for (size_t i = 0; i < moves.size(); i++) {
+                if (!(changed & (1u << i))) continue;
+                const motion::Tricks::MoveStat st = motion::Tricks::get().move_stat((int)i);
+                settings_.set(hud::setting::trick_landed(moves[i].id), st.landed);
+                settings_.set(hud::setting::trick_turns(moves[i].id), st.turns);
+            }
+        }
     }
     if (menu_open_at_start) {
         menu_open = true;
@@ -380,13 +390,15 @@ void OSD::frame_take(Frame& f) {
             if (v != target) menu_moving = true;
         };
         const bool band = menu_open && menu_scan_open;
+        const bool lib = menu_open && lib_open_;
         follow(ui_wake_, menu_open ? 1.0f : 0.0f, 0.09f);
         for (int i = 0; i < 2; i++) {
             const bool picking = menu_open && ui_stage_ == 0;
             follow(ui_lift_[i], picking ? (ui_side_ == i ? 1.0f : -0.6f) : 0.0f, 0.08f);
-            follow(ui_open_[i], (menu_open && ui_stage_ == 1 && ui_side_ == i && !(band && i == 1)) ? 1.0f : 0.0f, 0.09f);
+            follow(ui_open_[i], (menu_open && ui_stage_ == 1 && ui_side_ == i && !(band && i == 1) && !lib) ? 1.0f : 0.0f, 0.09f);
         }
         follow(ui_band_, band ? 1.0f : 0.0f, 0.09f);
+        follow(ui_lib_, lib ? 1.0f : 0.0f, 0.09f);
     }
     // Drawn while it wakes or settles, not only while it has the keys.
     is_menu_open = menu_open || ui_wake_ > 0.0f;

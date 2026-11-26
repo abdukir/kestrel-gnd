@@ -51,6 +51,10 @@ until a trick lands.
 | BARREL ROLL | one slow roll with the nose pulled up 120 degrees or more through it | 150 |
 | TRIPPY SPIN | a yaw spin with a flip or a roll turning in it | 300 |
 | SPLIT-S | half a roll from upright, then half a loop pulling the nose through | 120 |
+| HALF MATTY | half a roll from upright, then half a loop with the nose pushed forward: out flying backwards | 150 |
+| IMMELMANN | half a loop up from upright, then half a roll back upright: out higher, facing back | 150 |
+| ORBIT | a full turn about the vertical, banked 20 to 110 degrees, slower than a spin (240 deg/s) | 50 |
+| SIDEWAYS FLIP | a quick flip (300 deg/s or faster) with the quad on its side the whole way | 150 |
 
 Several turns in one go are worth more than as many singles: a double is three
 singles, a triple six, a quad ten (DOUBLE BACKFLIP 300, TRIPLE ROLL 600). A turn

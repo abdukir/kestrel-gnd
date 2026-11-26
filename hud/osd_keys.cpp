@@ -83,6 +83,13 @@ void OSD::handle_key(int key) {
         pthread_mutex_unlock(&osd_mutex);
         return;
     }
+    if (menu_open && lib_open_) {
+        lib_key(key);
+        render_requested = true;
+        hud_wake_.poke();
+        pthread_mutex_unlock(&osd_mutex);
+        return;
+    }
     if (menu_open && menu_scan_open) {
         chan_key(key);
         render_requested = true;
@@ -160,6 +167,7 @@ void OSD::handle_key(int key) {
                  menu_focus = 0;
              }
              menu_scan_open = false;
+             lib_open_ = false;
              unknown_command(0xe, 0);
              memset(menu_dirty, 0, sizeof(menu_dirty));   // re-seeded = nothing pending
              menu_bf_osd = bf_osd;
@@ -420,6 +428,8 @@ void OSD::handle_key(int key) {
                         break;
                     default: break;
                 }
+            } else if (menu_tab == 2) {
+                if (hud_row(menu_index) == kHudRowLibrary) lib_open();
             } else if (menu_tab == 1) {
                 // AR8030: RF ioctls go straight to our own radio via
                 // Ar8030Link (0x310 + field). No kestrel-air hop, and no
