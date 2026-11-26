@@ -203,9 +203,13 @@ public:
     // MSP_STATUS: -1 not known, 0 disarmed, 1 armed. Arming starts a flight, disarming ends it.
     // With no arm state at all, a flight ends once the aircraft has sat at rest for 5 s.
     void set_armed(int armed, int64_t now_ms);
-    // HUD > Trick Score. Off, nothing is read or kept.
-    void set_enabled(bool on);
-    bool enabled() const { return enabled_.load(std::memory_order_relaxed); }
+    // HUD > Trick Score. OFF: nothing is read or kept. AUTO: only an armed aircraft scores (with no
+    // arm state at all, any). ON: it scores armed or not - a quad turned in the hand on the bench -
+    // and while disarmed a flight ends, as with no arm state, after 5 s at rest.
+    enum Mode : int { kOff = 0, kAuto = 1, kOn = 2 };
+    void set_mode(Mode m);
+    Mode mode() const { return static_cast<Mode>(mode_.load(std::memory_order_relaxed)); }
+    bool enabled() const { return mode() != kOff; }
     void set_best(int points);
     int best() const;
     // A new best flight to save (settings: trick_best).
@@ -231,7 +235,7 @@ private:
     mutable std::mutex mu_;
     TrickDetector det_;
     TrickScore score_;
-    std::atomic<bool> enabled_{true};
+    std::atomic<int> mode_{kAuto};
     int armed_ = -1;
     bool have_last_ = false;
     Trick last_;

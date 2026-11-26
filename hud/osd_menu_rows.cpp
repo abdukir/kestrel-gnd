@@ -446,7 +446,8 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
         const int best = motion::Tricks::get().best();
         tricks = "Flips, rolls, spins and loops, read from the camera's IMU (the Ascent Lite's), "
                  "scored over the picture: tricks within 2.5 s of each other make a combo. "
-                 "Disarming shows the flight's score.";
+                 "Disarming shows the flight's score. AUTO scores only while armed; ON scores "
+                 "disarmed too, for trying it on the bench (put it down for 5 s to end the flight).";
         if (best > 0) {
             char b[48];
             snprintf(b, sizeof(b), " Best flight: %d.", best);
@@ -1185,11 +1186,15 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
                 settings_.set(hud::setting::hud_reactivity, hud_reactivity);
             }
         } else if (hud_row(menu_index) == kHudRowTricks) {
-            menu_trick_score_ = menu_step(menu_trick_score_ ? 1 : 0, dir, 2) != 0;
+            // AUTO, ON, OFF: the order the row steps through.
+            static const int kOrder[3] = { motion::Tricks::kAuto, motion::Tricks::kOn, motion::Tricks::kOff };
+            int at = 0;
+            while (at < 2 && kOrder[at] != menu_trick_mode_) at++;
+            menu_trick_mode_ = kOrder[menu_step(at, dir, 3)];
             if (!menu_stepping_) {
-                trick_score_ = menu_trick_score_;
-                settings_.set(hud::setting::trick_score, trick_score_);
-                motion::Tricks::get().set_enabled(trick_score_);
+                trick_mode_ = menu_trick_mode_;
+                settings_.set(hud::setting::trick_mode, trick_mode_);
+                motion::Tricks::get().set_mode(static_cast<motion::Tricks::Mode>(trick_mode_));
             }
         } else if (hud_row(menu_index) == kHudRowDebug) {
             menu_hud_debug = menu_step(menu_hud_debug ? 1 : 0, dir, 2) != 0;
@@ -1479,7 +1484,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
                 int r = (menu_hud_reactivity >= 0 && menu_hud_reactivity < 4) ? menu_hud_reactivity : 2;
                 snprintf(val_buf, cap, "< %s >", react_labels[r]);
             } else if (hud_row(i) == kHudRowTricks) {
-                snprintf(val_buf, cap, "< %s >", menu_trick_score_ ? "ON" : "OFF");
+                static const char* kTrickModes[3] = { "OFF", "AUTO", "ON" };
+                snprintf(val_buf, cap, "< %s >", kTrickModes[(menu_trick_mode_ >= 0 && menu_trick_mode_ < 3) ? menu_trick_mode_ : 1]);
             } else if (hud_row(i) == kHudRowDebug) {
                 snprintf(val_buf, cap, "< %s >", menu_hud_debug ? "ON" : "OFF");
             }

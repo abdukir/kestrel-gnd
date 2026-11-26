@@ -403,11 +403,11 @@ int main() {
         v = tk.view(sim.t / 1000);
         CHECK(v.flying && !v.summary && v.score == 0 && v.best == 700);
         // Off: nothing read.
-        tk.set_enabled(false);
+        tk.set_mode(motion::Tricks::kOff);
         sim.spin(TrickDetector::kPitch, 360, 800);
         sim.settle();
         CHECK(!tk.view(sim.t / 1000).have_last);
-        tk.set_enabled(true);
+        tk.set_mode(motion::Tricks::kAuto);
     }
     // No arm state at all (no flight controller link): the first trick starts a flight, sitting
     // still on the ground for 5 s ends it.
@@ -428,6 +428,48 @@ int main() {
         sim.on_ground = true;
         sim.hold(6000);
         motion::TrickView v = tk.view(sim.t / 1000);
+        CHECK(!v.flying && v.summary && v.ended.score == 100);
+    }
+    // ON: disarmed scores too (a quad turned in the hand on the bench), and putting it down for 5 s
+    // ends the flight. Back to AUTO, disarmed scores nothing again - and a bench flight still under
+    // way when it switches ends at rest all the same.
+    {
+        motion::Tricks& tk = motion::Tricks::get();
+        tk.test_reset();
+        Sim sim;
+        sim.tricks = &tk;
+        tk.set_armed(0, sim.t / 1000);
+        tk.set_mode(motion::Tricks::kOn);
+        CHECK(tk.mode() == motion::Tricks::kOn && tk.enabled());
+        sim.hold(1000);
+        sim.spin(TrickDetector::kRoll, 360, 900);
+        sim.settle();
+        motion::TrickView v = tk.view(sim.t / 1000);
+        CHECK(v.have_last && v.flying && v.last.kind == motion::TrickKind::kRoll);
+        sim.hold(6000);
+        v = tk.view(sim.t / 1000);
+        CHECK(!v.flying && v.summary && v.ended.score == 100);
+        // ON -> AUTO mid bench flight: it ends at rest.
+        sim.spin(TrickDetector::kPitch, 360, 800);
+        sim.settle();
+        CHECK(tk.view(sim.t / 1000).flying);
+        tk.set_mode(motion::Tricks::kAuto);
+        sim.hold(6000);
+        CHECK(!tk.view(sim.t / 1000).flying);
+        // AUTO, disarmed: nothing.
+        sim.spin(TrickDetector::kRoll, 360, 900);
+        sim.settle();
+        v = tk.view(sim.t / 1000);
+        CHECK(!v.flying && v.last.kind == motion::TrickKind::kFlip);
+        // ON, armed: as AUTO - disarming ends the flight.
+        tk.set_mode(motion::Tricks::kOn);
+        tk.set_armed(1, sim.t / 1000);
+        sim.takeoff();
+        sim.spin(TrickDetector::kRoll, 360, 900);
+        sim.settle();
+        CHECK(tk.view(sim.t / 1000).flying);
+        tk.set_armed(0, sim.t / 1000);
+        v = tk.view(sim.t / 1000);
         CHECK(!v.flying && v.summary && v.ended.score == 100);
     }
 

@@ -513,7 +513,7 @@ void Tricks::sample(int64_t t_us, const double w_cam[3], const double a_cam[3], 
     bool any = false;
     Trick tr;
     while (det_.take(&tr)) {
-        if (armed_ == 0) continue;                    // disarmed: in a hand, not flying
+        if (armed_ == 0 && mode() != kOn) continue;   // disarmed: in a hand, not flying
         score_.add(tr, rx_ms);
         last_ = tr;
         have_last_ = true;
@@ -524,8 +524,9 @@ void Tricks::sample(int64_t t_us, const double w_cam[3], const double a_cam[3], 
                tr.peak_dps);
     }
     if (score_.tick(rx_ms)) any = true;
-    // No arm state: a flight is over once the aircraft has sat at rest a while (landed).
-    if (armed_ < 0 && score_.flying() && det_.rest_us() >= kRestEndUs) {
+    // Not armed - no arm state, or a flight scored disarmed (ON): it is over once the aircraft has
+    // sat at rest a while (landed, put down on the bench).
+    if (armed_ != 1 && score_.flying() && det_.rest_us() >= kRestEndUs) {
         end_flight(rx_ms);
         any = true;
     }
@@ -570,11 +571,11 @@ void Tricks::end_flight(int64_t now_ms) {
            ended_.tricks, ended_.best_combo, ended_.best_trick, ended_.new_best ? " - a new best" : "");
 }
 
-void Tricks::set_enabled(bool on) {
+void Tricks::set_mode(Mode m) {
     std::lock_guard<std::mutex> l(mu_);
-    if (on == enabled_.load()) return;
-    enabled_.store(on);
-    if (!on) {
+    if (m == mode()) return;
+    mode_.store(m);
+    if (m == kOff) {
         // Off mid-flight: nothing kept, nothing shown; the best stays.
         const int best = score_.best();
         score_ = TrickScore();
@@ -646,7 +647,7 @@ void Tricks::test_reset() {
     std::lock_guard<std::mutex> l(mu_);
     det_ = TrickDetector();
     score_ = TrickScore();
-    enabled_.store(true);
+    mode_.store(kAuto);
     armed_ = -1;
     have_last_ = false;
     summary_ = false;

@@ -598,7 +598,7 @@ class OSD : public display::VideoListener {
         // MEDIUM is the tuned default (see kBankGain/kMaxOffset in msp_osd).
         int  hud_reactivity = 2;
         bool hud_debug = false;   // HUD > Debug Info: a line of radio details under the right panel
-        bool trick_score_ = true; // HUD > Trick Score: the freestyle tricks (motion/tricks.hpp, hud_tricks.cpp)
+        int trick_mode_ = 1;     // HUD > Trick Score, a motion::Tricks::Mode: OFF, AUTO, ON (motion/tricks.hpp, hud_tricks.cpp)
         uint32_t last_tricks_ver_ = 0;   // Tricks::version() last drawn (run)
 
         // A row is "modified but not committed" from the moment left/right
@@ -669,7 +669,7 @@ class OSD : public display::VideoListener {
         bool menu_bg_video = true;
         int  menu_hud_reactivity = 2;
         bool menu_hud_debug = false;
-        bool menu_trick_score_ = true;
+        int menu_trick_mode_ = 1;
         // DVR Source row: 0 FPV, 1 SCREEN at 30 captures/s, 2 SCREEN at 60.
         int  menu_dvr_source = 0;
         int  dvr_source_now() const;

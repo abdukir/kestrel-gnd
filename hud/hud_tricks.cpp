@@ -146,7 +146,7 @@ float OSD::px_number(int v, const char* prefix, float x, float baseline, float f
 }
 
 void OSD::draw_tricks(Frame& f) {
-    if (!trick_score_ || f.is_menu_open || f.menu_moving || !hud_connected_) return;
+    if (trick_mode_ == motion::Tricks::kOff || f.is_menu_open || f.menu_moving || !hud_connected_) return;
     const int64_t now = (int64_t)get_time_ms();
     const motion::TrickView v = motion::Tricks::get().view(now);
     if (!v.on) return;

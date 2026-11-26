@@ -233,7 +233,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         bus::Waker fc_updates;
         radio_model.fc().watch(&fc_updates);
         // The freestyle tricks are the VRX Pro HUD's (hud/hud_tricks.cpp); this one does not show them.
-        motion::Tricks::get().set_enabled(false);
+        motion::Tricks::get().set_mode(motion::Tricks::kOff);
         motion::ImuReader imu_reader(radio_model.imu());
         MspOsd flight_controller;
         // Resources outlive every thread, including when creating one fails.

@@ -1,7 +1,14 @@
 # Freestyle tricks
 
-HUD > Trick Score (on by default) reads freestyle tricks from the air unit's
-camera IMU and scores them over the picture. It needs an air unit whose camera
+HUD > Trick Score reads freestyle tricks from the air unit's camera IMU and
+scores them over the picture. It is AUTO by default:
+
+| Trick Score | |
+|---|---|
+| AUTO | scores only while the aircraft is armed (or always, with no flight controller link to say) |
+| ON | scores armed or not: for trying it on the bench, turning the quad in the hand |
+| OFF | reads nothing and shows nothing |
+ It needs an air unit whose camera
 has an IMU: the Ascent Lite's ICM-40609-D, sampled 1000 times a second at
 +-2000 deg/s and carried to the ground in the video (kestrel-air `--imu`). The
 Lite+ and the P1 Air only have the flight controller's IMU, polled 20 times a
@@ -75,10 +82,11 @@ the score when 2.5 s pass without another (or on disarming).
    trippy spin, a barrel roll, a split-S; the rest are whole turns about one
    axis.
 
-Only an armed aircraft scores (MSP_STATUS, polled by the air unit): a quad
-turned over in the hand scores nothing. With no flight controller link at all,
-the first trick starts a flight and 5 s at rest on the ground - still, and
-without the motors' buzz on the accelerometer - ends it.
+In AUTO only an armed aircraft scores (MSP_STATUS, polled by the air unit): a
+quad turned over in the hand scores nothing. With no flight controller link at
+all - or in ON, while disarmed - the first trick starts a flight and 5 s at rest
+- still, and without the motors' buzz on the accelerometer - ends it. Arming
+starts a flight and disarming ends it in either mode.
 
 Each trick is logged (`tricks: DOUBLE BACKFLIP +300 (718 deg in 0.84 s, peak
 905 deg/s)`), and each flight's total when it ends.

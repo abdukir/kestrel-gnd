@@ -21,7 +21,7 @@ inline constexpr Setting<int> hud_reactivity{"hud_reactivity", 2};
 inline constexpr Setting<bool> hud_debug{"hud_debug", false};
 // HUD > Trick Score: freestyle tricks read from the air unit's camera IMU, scored on the HUD
 // (motion/tricks.hpp); and the best flight's score, kept for the next.
-inline constexpr Setting<bool> trick_score{"trick_score", true};
+inline constexpr Setting<int> trick_mode{"trick_mode", 1};   // 0 OFF 1 AUTO (armed only) 2 ON (armed or not)
 inline constexpr Setting<int> trick_best{"trick_best", 0};
 inline constexpr Setting<bool> link_edge_warning{"link_edge_warning", true};
 // How far up the air unit's camera is tilted on the airframe, degrees: found

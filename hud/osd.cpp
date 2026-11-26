@@ -86,8 +86,9 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
     link_edge_on_ = settings_.get(hud::setting::link_edge_warning);
     hud_debug = settings_.get(hud::setting::hud_debug);
     // The freestyle tricks: on or off, and the best flight so far.
-    trick_score_ = settings_.get(hud::setting::trick_score);
-    motion::Tricks::get().set_enabled(trick_score_);
+    trick_mode_ = settings_.get(hud::setting::trick_mode);
+    if (trick_mode_ < 0 || trick_mode_ > 2) trick_mode_ = 1;
+    motion::Tricks::get().set_mode(static_cast<motion::Tricks::Mode>(trick_mode_));
     motion::Tricks::get().set_best(settings_.get(hud::setting::trick_best));
     // 0=OFF 1=SMALL 2=MEDIUM 3=EXTREME. This was a bool before the intensity
     // levels existed, so migrate the stored "true"/"false" rather than letting
@@ -179,7 +180,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
     }
     menu_hud_reactivity = hud_reactivity;
     menu_hud_debug = hud_debug;
-    menu_trick_score_ = trick_score_;
+    menu_trick_mode_ = trick_mode_;
 
     // Restore picture size. 100 is the untouched full-screen path.
     int saved_scale = settings_.get(hud::setting::picture_scale);

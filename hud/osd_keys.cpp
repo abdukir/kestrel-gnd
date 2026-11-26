@@ -183,7 +183,7 @@ void OSD::handle_key(int key) {
              }
              menu_hud_reactivity = hud_reactivity;
              menu_hud_debug = hud_debug;
-             menu_trick_score_ = trick_score_;
+             menu_trick_mode_ = trick_mode_;
              menu_dvr_source = dvr_source_now();
              // Seed the RF rows from what the radio and the air unit report.
              // This air unit's own (Ar8030Link::load_sky_link), which the
