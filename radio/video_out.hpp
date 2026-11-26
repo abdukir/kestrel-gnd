@@ -156,7 +156,12 @@ private:
     int64_t au_pts_ = 0;
     uint8_t au_nal_type_ = 0;        // its key-ness (IDR vs trailing)
     bool au_open_ = false;
-    int au_hseq_ = -1;               // the picture's counter, as the radio said it
+    // Suffix SEI for the sinks (on_suffix_sei): those that came while the
+    // picture was still open, each after its length (u32), handed over after
+    // it; and the pts of the picture handed over last (0: none since a drop).
+    std::vector<uint8_t> au_suffix_sei_;
+    uint64_t sei_pic_pts_ = 0;
+    int au_hseq_ = -1;              // the picture's counter, as the radio said it
     // Arrival of its first slice (the zero point for glass to glass on the
     // ground side) and of its newest (reassembly is the span between).
     uint64_t au_first_recv_us_ = 0, au_last_recv_us_ = 0;
