@@ -1,12 +1,24 @@
 // The menu's rows: what each tab lists, what each row shows and its help,
 // the values a row walks through, and what a change to it does.
 #include "hud/osd_detail.hpp"
+#include "system/gnd/analog_channels.hpp"
 
 #include <algorithm>
 #include <cstring>
 
 std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
     std::vector<std::pair<const char*, int>> v;
+    // ANALOG: the analog receiver's rows, nothing of the HD link's.
+    if (analog_on()) {
+        v.push_back({"Receiver", 18});
+        v.push_back({"Channel", 21});
+        if (analog_.can_hold_antenna) v.push_back({"Antenna", 22});
+        v.push_back({"Video Standard", 23});
+        v.push_back({"Sharpness", 24});
+        v.push_back({"Noise Reduction", 25});
+        v.push_back({"Colour", 26});
+        return v;
+    }
     // Unlinked: binding is the only thing this tab can do, and the only time
     // it makes sense - it is how an air unit becomes associated in the first
     // place. Linked: an air unit is already associated, so Bind is hidden and
@@ -15,7 +27,7 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
     // tune, so this row never looks at them.
     // The receiver first, in both lists: which radio this is decides what the
     // rest of the tab is.
-    if (analog_installed()) v.push_back({"Analog Receiver", 18});
+    if (analog_offered()) v.push_back({"Receiver", 18});
     if (osd_vars.radio_link.state != 2) {
         v.push_back({"Bind", 9});
         // Also unlinked: a firmware that does not link is the time to switch.
@@ -171,8 +183,18 @@ void OSD::menu_action_status(int tab, int i, char* hint, size_t hcap,
                 default: break;
             }
         }
-        if (i < (int)rfi.size() && rfi[i].second == 18)
-            snprintf(status, scap, "%s", analog_result_.c_str());
+        if (i < (int)rfi.size() && rfi[i].second == 18) {
+            const bool on = analog_on();
+            if (analog_.mode == gnd::ANALOG_ENTERING || analog_.mode == gnd::ANALOG_LEAVING)
+                snprintf(status, scap, "SWITCHING");
+            else if (!analog_result_.empty()) snprintf(status, scap, "%s", analog_result_.c_str());
+            else if (analog_.error[0]) snprintf(status, scap, "%s", analog_.error);
+            else if (an_rows_.rx != (on ? 1 : 0)) snprintf(hint, hcap, "ENTER: SWITCH");
+        }
+        if (i < (int)rfi.size() && rfi[i].second == 21) {
+            if (analog_.locked) snprintf(status, scap, "%s  %.0f dB", analog_.pal ? "PAL" : "NTSC", analog_.cn_db);
+            else snprintf(status, scap, "NO SIGNAL");
+        }
     }
 }
 
@@ -293,7 +315,7 @@ const char* OSD::menu_help_warning(int tab, int i) {
 
 // The DVR Source row's value as the menu shows it: FPV or SCREEN.
 int OSD::dvr_source_now() const {
-    return dvr_screen ? 1 : 0;
+    return dvr_screen || analog_on() ? 1 : 0;   // (ANALOG: the screen only, see analog_dvr)
 }
 
 int OSD::hud_row(int shown) const {
@@ -327,6 +349,9 @@ int OSD::disp_row(int shown) const {
 
 const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
     if (tab == 3 && disp_row(i) == kDispNoSignal) {
+        if (menu_no_signal == base::kNoSignalSnow)
+            return "While no picture comes: the analog receiver's snow, as received. "
+                   "HD has none to show: the last picture stays.";
         if (menu_no_signal == base::kNoSignalIdle)
             return "While no picture comes: back to the idle screen after 1.5 s, "
                    "and into the picture again with the first one.";
@@ -417,6 +442,8 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
         }
     }
     if (tab == kTabDvr && i == 0) {
+        if (analog_on()) return "Records the screen - the analog picture and the HUD, as you see them. "
+                                "The only source while the receiver is ANALOG: there is no FPV stream.";
         switch (menu_dvr_source) {
         case 1:  return "Records the screen - video and HUD, as you see them - 60 times a second.\n"
                         "Adds about 1 ms to the FPV feed's latency while recording.";
@@ -667,12 +694,28 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                     "Each block the air radio has to send again takes the link one MCS "
                     "lower at once, and it climbs back only after 5 s without one: steadier "
                     "latency, less bitrate. OFF, the default: the MCS follows the signal."}); break;
-                case 18: items.push_back({it.first, 3,
-                    "Turns this VRX into an analog 5.8 GHz receiver (AnalogAscention). Back "
-                    "to HD in its menu returns here, and so does a restart unless its "
-                    "Start-up is REMEMBER. The radio's firmware is not changed: the analog "
-                    "one runs from RAM.",
-                    "ENTER: START"}); break;
+                case 18: items.push_back({it.first, 1,
+                    "HD: the digital link to an air unit. ANALOG: this VRX's own radio receives "
+                    "analog 5.8 GHz video (AnalogAscention), shown with this HUD, DISPLAY's "
+                    "settings and the screen recording. Enter switches: the radio restarts on "
+                    "the other, the picture is back in a few seconds; a recording goes on in a "
+                    "new file. The radio's firmware is not changed (the analog one runs from "
+                    "RAM), and the VRX starts in the receiver it was last set to."}); break;
+                case 21: items.push_back({it.first, 3,
+                    "Every analog channel, 11 bands of 8: OK tunes the one under the cursor. "
+                    "SCAN, above band A, measures them all and marks where a picture is.",
+                    "ENTER: OPEN"}); break;
+                case 22: items.push_back({it.first, 1,
+                    "AUTO: the radio switches to the better of its two antennas, field by field. "
+                    "A or B holds one, to compare them."}); break;
+                case 23: items.push_back({it.first, 1,
+                    "The camera's standard. AUTO finds it; NTSC or PAL lock faster on a weak signal."}); break;
+                case 24: items.push_back({it.first, 1,
+                    "How much the picture's edges are sharpened. CRISP shows more detail and more noise."}); break;
+                case 25: items.push_back({it.first, 1,
+                    "Smooths the noise of a weak signal. Off: every field exactly as received."}); break;
+                case 26: items.push_back({it.first, 1,
+                    "Off: black and white, steadier on a weak signal."}); break;
                 default: items.push_back({it.first, 1}); break;
             }
         }
@@ -1184,6 +1227,19 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
                case 12: menu_ar_frame = menu_step(menu_ar_frame, dir, kArFrameCount); break;  // applied on Enter
                case 13: menu_ar_fw = menu_step(menu_ar_fw, dir, kArFwCount); break;  // applied on Enter
                case 17: menu_ar_profile = menu_step(menu_ar_profile, dir, kArProfileCount); break;  // applied on Enter
+               // RADIO > Receiver (applied on Enter) and the analog receiver's
+               // rows (live, saved by it): see hud/analog_rows.hpp - the
+               // receiver is told only on a real change, not while the menu
+               // walks a row to list its options (menu_stepping_).
+               case hud::AnalogRows::kReceiver: case hud::AnalogRows::kAntenna: case hud::AnalogRows::kStandard:
+               case hud::AnalogRows::kSharpness: case hud::AnalogRows::kNoiseReduction: case hud::AnalogRows::kColour:
+               {
+                   const int id = rfi[menu_index].second;
+                   an_rows_.change(id, dir, [this](int v, int d, int n) { return menu_step(v, d, n); },
+                                   !menu_stepping_, parts_.analog);
+                   if (id == hud::AnalogRows::kReceiver && !menu_stepping_) analog_result_.clear();
+               }
+                   break;
                default: break;
            }
        }
@@ -1272,12 +1328,16 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
         } else if (row == kDispBgVideo) {
             menu_bg_video = menu_step(menu_bg_video ? 1 : 0, dir, 2) != 0;
         } else if (row == kDispNoSignal) {
-            // IDLE SCREEN or LAST PICTURE, applied as it is stepped.
-            const int was = menu_no_signal == base::kNoSignalIdle ? 0 : 1;
-            menu_no_signal = menu_step(was, dir, 2) == 0 ? base::kNoSignalIdle : base::kNoSignalLast;
+            // SNOW (where the analog receiver is), IDLE SCREEN or LAST
+            // PICTURE, applied as it is stepped: the receiver told too.
+            const bool snow = analog_offered();
+            const int first = snow ? base::kNoSignalSnow : base::kNoSignalIdle;
+            const int was = std::max(menu_no_signal, first) - first;
+            menu_no_signal = first + menu_step(was, dir, base::kNoSignalLast - first + 1);
             if (!menu_stepping_) {
                 no_signal_ = menu_no_signal;
                 settings_.set(base::setting::no_signal, menu_no_signal);
+                if (parts_.analog) parts_.analog->set_no_signal(menu_no_signal);
             }
         } else if (row == kDispTheme) {
             int n = hud_theme_count();
@@ -1350,7 +1410,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
             }
         }
     } else if (menu_tab == kTabDvr) {
-        if (menu_index == 0) {
+        if (menu_index == 0 && !analog_on()) {    // (ANALOG: SCREEN only)
             menu_dvr_source = menu_step(menu_dvr_source, dir, 2);
         }
     } else if (menu_tab == kTabSystem) {
@@ -1443,6 +1503,17 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
         auto rfi = ar_rf_items();
         if (i >= 0 && i < (int)rfi.size()) {
             switch (rfi[i].second) {
+                case hud::AnalogRows::kReceiver: case hud::AnalogRows::kAntenna: case hud::AnalogRows::kStandard:
+                case hud::AnalogRows::kSharpness: case hud::AnalogRows::kNoiseReduction: case hud::AnalogRows::kColour:
+                     an_rows_.value(rfi[i].second, val_buf, cap);
+                    break;
+                case 21: {   // the tuned channel, by its name where it has one
+                    int b = 0, ch = 0;
+                    if (gnd::find_analog_channel(analog_.freq_mhz, b, ch))
+                        snprintf(val_buf, cap, "%c%d  %d MHz", gnd::kAnalogBands[b].letter, ch + 1, analog_.freq_mhz);
+                    else snprintf(val_buf, cap, "%d MHz", analog_.freq_mhz);
+                    break;
+                }
                 case 9:     // Bind - an action. The row is the verb; what
                     // Enter does and how the bind is going are the value
                     // column's (menu_action_status), the countdown is the
@@ -1549,7 +1620,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
             } else if (row == kDispBgVideo) {
                 snprintf(val_buf, cap, "< %s >", menu_bg_video ? "ON" : "OFF");
             } else if (row == kDispNoSignal) {
-                snprintf(val_buf, cap, "< %s >", menu_no_signal == base::kNoSignalIdle ? "IDLE SCREEN" : "LAST PICTURE");
+                snprintf(val_buf, cap, "< %s >", menu_no_signal == base::kNoSignalSnow ? "SNOW" :
+                                                 menu_no_signal == base::kNoSignalIdle ? "IDLE SCREEN" : "LAST PICTURE");
             } else if (row == kDispTheme) {
                 snprintf(val_buf, cap, "< %s >", hud_theme_at(menu_hud_theme).name);
             } else if (row == kDispPicture) {
@@ -1570,7 +1642,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
                 // ON/OFF never did.
                 static const char* kSource[2] = { "FPV", "SCREEN" };
                 int src = (menu_dvr_source >= 0 && menu_dvr_source < 2) ? menu_dvr_source : 0;
-                snprintf(val_buf, cap, "< %s >", kSource[src]);
+                if (analog_on()) snprintf(val_buf, cap, "SCREEN");   // the only one (analog_dvr)
+                else snprintf(val_buf, cap, "< %s >", kSource[src]);
             } else if (i == 1) {
                 snprintf(val_buf, cap, "%s", dvr_dir_.c_str());
             } else if (i == 2) {
@@ -1684,6 +1757,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
 std::vector<int> OSD::ui_side_tabs(int side) const {
     if (side == 0) return { 2, 3, kTabDvr, kTabSystem };
     std::vector<int> v;
+    // ANALOG: only RADIO - there is no air unit to set or ask.
+    if (analog_on()) { v.push_back(1); return v; }
     if (osd_vars.radio_link.state == 2) v.push_back(0);
     v.push_back(1);
     v.push_back(+kTabAirSerial);   // by value: a static const int has no definition to bind to

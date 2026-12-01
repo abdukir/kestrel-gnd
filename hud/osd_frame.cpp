@@ -409,9 +409,12 @@ void OSD::frame_take(Frame& f) {
     // on `legacy_panels` while the shared measurements above them still run
     // - the canopy reads the same numbers. ARENA FULL adds the arena's
     // verbose rows; the canopy has no such level.
-    hud_panels     = (hud_style != kHudOff);
-    canopy_on      = (hud_style == kHudCanopy);
-    legacy_panels  = (hud_style == kHudArena || hud_style == kHudArenaFull);
+    // The analog receiver has no air unit, telemetry or link figures to put
+    // on panels: no overlay over its picture (the menu still opens over it).
+    const bool analog_pic = analog_on();
+    hud_panels     = (hud_style != kHudOff) && !analog_pic;
+    canopy_on      = (hud_style == kHudCanopy) && !analog_pic;
+    legacy_panels  = (hud_style == kHudArena || hud_style == kHudArenaFull) && !analog_pic;
     hud_verbose    = (hud_style == kHudArenaFull);
     legacy_verbose = hud_verbose;
     (void)hud_panels;
@@ -481,6 +484,15 @@ void OSD::frame_video(Frame& f) {
                 restart_bg = true;
                 printf("[OSD] no picture for %.1f s - back to the idle screen\n", (now_us - last) / 1e6);
             }
+        }
+        // ANALOG: the same from the receiver's lock - lost 1.5 s ago (it puts
+        // nothing on screen from 1 s), not from the last picture.
+        if (analog_ready_screen(now_us) && video_state_ != VideoState::BACKGROUND) {
+            video_state_ = VideoState::BACKGROUND;
+            reveal_wait_us_ = 0;
+            idle_return_ = true;
+            restart_bg = true;
+            printf("[OSD] analog: no picture - back to the idle screen\n");
         }
         vs = video_state_;
         pthread_mutex_unlock(&osd_mutex);
@@ -706,6 +718,28 @@ void OSD::measure_link(Frame& f) {
                          mode < 0 || mode == want ? "" : want == 2 ? " (ASKED SHORT)" : " (ASKED STANDARD)");
             else
                 snprintf(canopy.debug, sizeof(canopy.debug), "FRAME --");
+        }
+        // The analog receiver: its signal in place of the link's. The bar
+        // and the quality strip are its carrier to noise, the range what is
+        // left of it; no rate, width or power (it has none).
+        if (analog_on()) {
+            connected = analog_.locked;
+            dim = connected ? 1.0f : 0.50f;
+            quality = analog_.quality / 100.0f;
+            snr_norm = quality;
+            canopy.link_up = connected;
+            canopy.quality = quality;
+            canopy.range_norm = quality;
+            canopy.link_warn = !connected ? 0 : analog_.quality < 25 ? 2 : analog_.quality < 50 ? 1 : 0;
+            canopy.link_freq_mhz = analog_.freq_mhz;
+            canopy.link_bw_idx = -1;
+            canopy.link_mbps = 0.0f;
+            canopy.vtx_pwr[0] = '\0';
+            canopy.vrx_pwr[0] = '\0';
+            if (hud_debug)
+                snprintf(canopy.debug, sizeof(canopy.debug), "ANALOG %s  C/N %.1f dB  ANT %c  DROPPED %llu",
+                         analog_.locked ? (analog_.pal ? "PAL" : "NTSC") : "NO LOCK", analog_.cn_db,
+                         analog_.antenna ? 'B' : 'A', (unsigned long long)analog_.blocks_dropped);
         }
     }
 }

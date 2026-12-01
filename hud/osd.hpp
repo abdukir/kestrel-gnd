@@ -24,6 +24,7 @@
 #include "hud/gallery.hpp"
 #include "hud/gallery_stats.hpp"
 #include "hud/link_view.hpp"
+#include "hud/analog_rows.hpp"
 #include "hud/parts.hpp"
 #include "render/canvas.hpp"
 #include "motion/trick_moves.hpp"
@@ -423,9 +424,53 @@ class OSD : public display::VideoListener {
         dvr::format_card::Result format_info_;
         std::string format_result_;
         void        format_card_enter();
-        // RADIO > Analog Receiver (kAnalogCtl): why it did not start, or that it is starting.
-        std::string analog_result_;
-        void        analog_enter();
+        // The analog receiver (parts_.analog), as sync_radio() last took it.
+        // RADIO > Receiver switches the box between HD and ANALOG; while it
+        // is ANALOG, RADIO lists the analog receiver's rows instead, the HUD
+        // shows its signal, and RADIO > Channel opens the analog channel page.
+        gnd::AnalogState analog_{};
+        uint32_t    analog_synced_ = 0;
+        int         analog_seen_mode_ = -1;   // the mode an_rows_ was last seeded from
+        // RADIO's analog rows as the menu holds them (Receiver: Enter applies;
+        // the rest live, saved by the receiver), taken from it once it is up.
+        hud::AnalogRows an_rows_;
+        std::string analog_result_;           // why a switch was refused
+        bool analog_on() const { return parts_.analog && analog_.mode != gnd::ANALOG_OFF; }
+        bool analog_offered() const { return parts_.analog && analog_.installed; }
+        // DISPLAY > No Signal IDLE SCREEN in ANALOG: no picture for 1.5 s, and
+        // the HUD goes back to the idle screen - the receiver has
+        // put nothing on screen since 1 s - until a picture warps in again
+        // (osd_frame.cpp).
+        uint64_t    analog_unlocked_us_ = 0;
+        bool analog_ready_screen(uint64_t now_us) const {
+            return analog_on() && no_signal_.load(std::memory_order_relaxed) == base::kNoSignalIdle && analog_unlocked_us_ &&
+                   now_us >= analog_unlocked_us_ + 1500000;
+        }
+        void        analog_switch();          // RADIO > Receiver's Enter
+        // The HUD's thread at normal priority, off core 0, while analog runs:
+        // the receiver's tracking thread has core 0 (it must not wait), and
+        // the HUD's redraws there would hold it up. On the HUD's thread only.
+        bool        analog_sched_low_ = false;
+        void        analog_sched();
+        // REC records the screen while the receiver is ANALOG, whatever DVR >
+        // Source says: an analog picture has no FPV stream to keep. Source's
+        // own setting is left as it is, and is back in HD. On the HUD's thread.
+        bool        analog_dvr_screen_ = false;
+        // A recording the switch stopped: REC again once it is done (1: the
+        // switch asked for, 2: seen under way), to dvr_resume_to_ (analog_dvr).
+        int         dvr_resume_ = 0, dvr_resume_to_ = 0;
+        uint64_t    dvr_resume_us_ = 0;
+        void        analog_dvr();
+        // ---- the analog channel page (osd_analog.cpp): RADIO > Channel while
+        // ANALOG, in the same band the HD page unfolds into ----
+        int      achan_band_ = 0, achan_ch_ = 0;   // the cursor; band -1 is the SCAN row
+        int      achan_scan_sel_ = 0;              // on the SCAN row: 0 SCAN itself, k the k-th picture found, by frequency
+        int      achan_mhz_ = 0;                   // the cursor's frequency: Up/Down land on the nearest channel to it
+        float    achan_x_ = 0.0f, achan_y_ = 0.0f;   // the cursor, gliding (x along the axis, y the lane)
+        uint64_t achan_anim_us_ = 0;                  // 0: just opened, the cursor placed at once
+        void achan_open();
+        void achan_key(int key);
+        bool draw_analog_band(int W, int H, float band_x, float band_y, float band_w, float band_hp, float t);
         // DISPLAY > Screen Mode: 0 is Auto, then the connector's modes as
         // screen_modes() lists them. -1 until first read from screen_mode.
         int  menu_screen_mode = -1;
