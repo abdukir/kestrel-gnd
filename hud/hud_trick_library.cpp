@@ -106,8 +106,21 @@ void OSD::draw_trick_library(int W, int H, float x0, float y0, float pw, float p
     static const float kHaze[3] = { 0.63f, 0.86f, 1.0f }, kGrid[3] = { 0.47f, 0.78f, 0.63f };
     static const float* const kLevelCol[3] = { kLime, kCyan, kGold };
     static const char* const kLevel[3] = { "BEGINNER", "INTERMEDIATE", "ADVANCED" };
+    // DISPLAY > UI Scale. Below 1x the whole page is drawn smaller, centred;
+    // above it the words grow (ts), the list's rows with them (it scrolls to
+    // keep the chosen trick in view), and the stage keeps its size.
+    const float uis = std::clamp(osd_vars.ui_scale, 0.5f, 2.0f);
+    const float shrink = std::min(1.0f, uis), ts = std::max(1.0f, uis);
+    const float fx0 = x0, fy0 = y0, fpw = pw, fph = ph;          // the whole picture: dimmed
+    x0 += pw * (1.0f - shrink) * 0.5f; y0 += ph * (1.0f - shrink) * 0.5f;
+    pw *= shrink; ph *= shrink;
     // The mock-up's 1920 x 1080 layout, scaled into the picture.
     const float sx = pw / 1920.0f, sy = ph / 1080.0f, u = sy;
+    // A font size (pixels) made smaller where the text would be wider than maxw (pixels).
+    auto fit = [&](const char* s_, float fpx, float maxw) {
+        const float w = px_text_w(s_, fpx);
+        return w > maxw && w > 0 ? fpx * maxw / w : fpx;
+    };
     auto X = [&](float v) { return x0 + v * sx; };
     auto Y = [&](float v) { return y0 + v * sy; };
     const float a = t;
@@ -127,38 +140,50 @@ void OSD::draw_trick_library(int W, int H, float x0, float y0, float pw, float p
 
     px_begin(W, H, x0 + pw * 0.5f, y0 + ph * 0.5f, 1.0f, 1.0f);
     // The page: the picture dimmed, a panel.
-    px_fill(x0, y0, pw, ph, T.ground, 0.55f * a);
+    px_fill(fx0, fy0, fpw, fph, T.ground, 0.55f * a);
     px_fill(X(90), Y(50), 1740 * sx, 980 * sy, T.ground, 0.9f * a);
     px_frame(X(90), Y(50), 1740 * sx, 980 * sy, std::max(1.0f, 2.0f * u), kCyan, 0.25f * a);
-    px_text_fx("TRICK LIBRARY", X(140), Y(118), 40 * u, 0, T.text, a);
+    const float title_px = 40 * u * ts;
+    px_text_fx("TRICK LIBRARY", X(140), Y(118), title_px, 0, T.text, a);
     char buf[96];
     int landed_n = 0;
     for (int k = 0; k < (int)moves.size(); k++) if (motion::Tricks::get().move_stat(k).landed > 0) landed_n++;
     snprintf(buf, sizeof(buf), "%d / %d LANDED", landed_n, (int)moves.size());
-    px_text(buf, X(700), Y(118), 24 * u, 2, kLime, a);
+    {   // right-aligned at the list's edge, or after the title where a large one reaches it
+        const float cpx = 24 * u * ts, cw = px_text_w(buf, cpx);
+        const float right = std::max(X(700), X(140) + px_text_w("TRICK LIBRARY", title_px) + 24 * u + cw);
+        px_text(buf, std::min(right, X(1790)), Y(118), cpx, 2, kLime, a);
+    }
 
     // The list: a diamond (filled once landed, in its level's colour), the name, the points.
     char name[48];
-    const float row = std::min(64.0f, 820.0f / (float)moves.size());
-    for (int k = 0; k < (int)moves.size(); k++) {
-        const float y = Y(150 + k * row);
+    const int nm = (int)moves.size();
+    const float row = std::min(64.0f, 820.0f / (float)nm) * ts;
+    const int vis = std::max(1, std::min(nm, (int)(820.0f / row)));   // rows that fit
+    const int first = std::max(0, std::min(nm - vis, sel - vis / 2));  // the window round the chosen one
+    for (int k = first; k < first + vis; k++) {
+        const float y = Y(150 + (k - first) * row);
         const bool on = k == sel;
         const motion::Tricks::MoveStat st = motion::Tricks::get().move_stat(k);
         if (on) {
             hgrad(X(130), y, 580 * sx, (row - 8) * u, kCyan, 0.28f * a, 0.02f * a);
             px_fill(X(130), y + 8 * u, 6 * u, (row - 24) * u, kCyan, a);
         }
-        const float dx = X(162), dy = y + (row * 0.5f - 4) * u, r = 9 * u;
+        const float dx = X(162), dy = y + (row * 0.5f - 4) * u, r = 9 * u * ts;
         const float d[8] = { dx, dy - r, dx + r, dy, dx, dy + r, dx - r, dy };
         if (st.landed > 0) px_poly(d, 4, kLevelCol[motion::trick_move_level(moves[k])], a);
         else for (int e = 0; e < 4; e++) px_line(d[2 * e], d[2 * e + 1], d[(2 * e + 2) % 8], d[(2 * e + 3) % 8], 2 * u, T.quiet, 0.6f * a);
         motion::trick_move_name(moves[k], name, sizeof(name));
-        const float fs = std::min(28.0f, row * 0.44f), base = y + (row * 0.5f + fs * 0.32f) * u;
-        px_text(name, X(188), base, fs * u, 0, on ? T.text : st.landed ? kLight : T.quiet, a);
+        const float fs = std::min(28.0f * ts, row * 0.44f), base = y + (row * 0.5f + fs * 0.32f) * u;
         snprintf(buf, sizeof(buf), "%d", motion::trick_move_points(moves[k]));
+        const float pts_w = px_text_w(buf, (fs - 2) * u);
+        px_text(name, X(188), base, fit(name, fs * u, X(690) - X(188) - pts_w - 16 * u), 0, on ? T.text : st.landed ? kLight : T.quiet, a);
         px_text(buf, X(690), base, (fs - 2) * u, 2, on ? kLime : T.quiet, a);
     }
-    px_text("UP / DOWN: choose    OK: again    BACK: close", X(140), Y(1000), 20 * u, 0, T.quiet, a);
+    {
+        const char* keys = "UP / DOWN: choose    OK: again    BACK: close";
+        px_text(keys, X(140), Y(1000), fit(keys, 20 * u * ts, 1640 * sx), 0, T.quiet, a);
+    }
 
     // ---- the stage ----
     const motion::TrickMove& m = moves[sel];
@@ -337,23 +362,26 @@ void OSD::draw_trick_library(int W, int H, float x0, float y0, float pw, float p
 
     // On the stage: the name, its level, its points; how often landed, toward what; the best.
     motion::trick_move_name(m, name, sizeof(name));
-    px_text_fx(name, bx + 34 * u, by + 70 * u, 54 * u, 0, T.text, a);
+    // (The words on the stage grow with UI Scale, down from its top edge.)
+    const float name_px = fit(name, 54 * u * ts, bw - 392 * u);   // (clear of the landed count on the right)
+    px_text_fx(name, bx + 34 * u, by + 16 * u + name_px, name_px, 0, T.text, a);
+    const float row2 = by + 16 * u + name_px + 22 * u;           // the level and the points under the name
     const int lv = motion::trick_move_level(m);
-    const float lw = px_text_w(kLevel[lv], 20 * u) + 30 * u;
-    px_frame(bx + 34 * u, by + 92 * u, lw, 34 * u, std::max(1.0f, 2.0f * u), kLevelCol[lv], a);
-    px_text(kLevel[lv], bx + 34 * u + lw / 2, by + 116 * u, 20 * u, 1, kLevelCol[lv], a);
+    const float lw = px_text_w(kLevel[lv], 20 * u * ts) + 30 * u;
+    px_frame(bx + 34 * u, row2, lw, 34 * u * ts, std::max(1.0f, 2.0f * u), kLevelCol[lv], a);
+    px_text(kLevel[lv], bx + 34 * u + lw / 2, row2 + 24 * u * ts, 20 * u * ts, 1, kLevelCol[lv], a);
     float pxp = bx + 34 * u + lw + 14 * u;
     for (int k = 1; k <= (m.multi ? 3 : 1); k++) {
         if (k == 1) snprintf(buf, sizeof(buf), "%d", motion::trick_move_points(m, 1));
         else snprintf(buf, sizeof(buf), "%s %d", k == 2 ? "DOUBLE" : "TRIPLE", motion::trick_move_points(m, k));
-        pxp += px_pill(buf, pxp, by + 92 * u, 20 * u, k == 1 ? kLime : kGold, kInk, a, false) + 10 * u;
+        pxp += px_pill(buf, pxp, row2, 20 * u * ts, k == 1 ? kLime : kGold, kInk, a, false) + 10 * u;
     }
     const motion::Tricks::MoveStat st = motion::Tricks::get().move_stat(sel);
     const int goal = motion::trick_move_goal(st.landed);
     if (st.landed > 0) snprintf(buf, sizeof(buf), "LANDED %d", st.landed); else snprintf(buf, sizeof(buf), "NOT LANDED YET");
-    px_text_fx(buf, bx + bw - 34 * u, by + 62 * u, 26 * u, 2, st.landed ? kCyan : T.quiet, a);
+    px_text_fx(buf, bx + bw - 34 * u, by + 34 * u + 28 * u * ts, 26 * u * ts, 2, st.landed ? kCyan : T.quiet, a);
     {
-        const float gx = bx + bw - 334 * u, gw = 300 * u, gh = 10 * u, gyb = by + 80 * u;
+        const float gx = bx + bw - 334 * u, gw = 300 * u, gh = 10 * u * ts, gyb = by + 52 * u + 28 * u * ts;
         const int prev = st.landed > 0 ? (goal <= 1 ? 0 : goal == 5 ? 1 : goal == 10 ? 5 : goal == 25 ? 10 : goal == 50 ? 25 : goal == 100 ? 50 : goal == 250 ? 100 : goal - 250) : 0;
         const float pr = std::max(0.0f, std::min(1.0f, (float)(st.landed - prev) / std::max(1, goal - prev)));
         px_fill(gx, gyb, gw, gh, kWhite, 0.12f * a);
@@ -364,13 +392,13 @@ void OSD::draw_trick_library(int W, int H, float x0, float y0, float pw, float p
             px_vertex(gx, gyb, kCyan, a * k); px_vertex(gx + w2, gyb + gh, kLime, a * k); px_vertex(gx, gyb + gh, kCyan, a * k);
         }
         snprintf(buf, sizeof(buf), "NEXT: %d", goal);
-        px_text(buf, bx + bw - 34 * u, by + 116 * u, 18 * u, 2, T.quiet, a);
+        px_text(buf, bx + bw - 34 * u, gyb + gh + 26 * u * ts, 18 * u * ts, 2, T.quiet, a);
     }
     if (st.turns > 1) {
         char best[48];
         motion::trick_name(m.kind, st.turns, m.dir, best, sizeof(best));
         snprintf(buf, sizeof(buf), "BEST: %s", best);
-        px_text_fx(buf, bx + bw - 34 * u, by + bh - 24 * u, 22 * u, 2, kGold, a, kGold, 0.5f);
+        px_text_fx(buf, bx + bw - 34 * u, by + bh - 24 * u, fit(buf, 22 * u * ts, bw - 68 * u), 2, kGold, a, kGold, 0.5f);
     }
 
     // How it is flown, and what is read.
@@ -396,9 +424,11 @@ void OSD::draw_trick_library(int W, int H, float x0, float y0, float pw, float p
         if (ln[0]) px_text(ln, x, y, fpx, 0, c, a);
         return y;
     };
-    const float hy2 = wrap(m.how, bx + 6 * u, by + bh + 60 * u, 640 * sx, 26 * u, 38 * u, T.text);
-    px_text("READ AS", bx + 6 * u, hy2 + 50 * u, 18 * u, 0, T.quiet, a);
-    wrap(m.reads, bx + 6 * u, hy2 + 80 * u, 640 * sx, 21 * u, 28 * u, T.quiet);
+    // (Under the stage the room is fixed: these grow to 1.4x at most.)
+    const float lo = std::min(ts, 1.4f);
+    const float hy2 = wrap(m.how, bx + 6 * u, by + bh + 34 * u + 26 * u * lo, 640 * sx, 26 * u * lo, 38 * u * lo, T.text);
+    px_text("READ AS", bx + 6 * u, hy2 + 32 * u + 18 * u * lo, 18 * u * lo, 0, T.quiet, a);
+    wrap(m.reads, bx + 6 * u, hy2 + 50 * u + 30 * u * lo, 640 * sx, 21 * u * lo, 28 * u * lo, T.quiet);
 
     // The sticks (mode 2) as the move goes: round gimbals, the knob lit while it is pushed.
     const motion::MovePose& s = path[i];
@@ -414,7 +444,7 @@ void OSD::draw_trick_library(int W, int H, float x0, float y0, float pw, float p
         float k[32];
         for (int q = 0; q < 16; q++) { k[2 * q] = kx + 17 * u * std::cos(q * kPi / 8); k[2 * q + 1] = ky + 17 * u * std::sin(q * kPi / 8); }
         px_poly(k, 16, lit ? kLime : kLight, a);
-        px_text(label, cx, cy + R + 32 * u, 18 * u, 1, T.quiet, a);
+        px_text(label, cx, cy + R + 14 * u + 18 * u * lo, 18 * u * lo, 1, T.quiet, a);
     };
     stick(bx + 760 * u, clampf(s.yaw / 700.0f), clampf(-(s.thrust - 1.0f) / 1.1f), "THROTTLE / YAW");
     stick(bx + 940 * u, clampf(s.roll / 900.0f), clampf(s.pitch / 800.0f), "PITCH / ROLL");

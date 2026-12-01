@@ -396,7 +396,9 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
     if (ui_band_ > 0.003f) {
         const float t = ui_band_, e = ease(t);
         const float ow = 0.34f * pw, fx = px + pw - ow, fy = py + 0.06f * ph, fh2 = 0.92f * ph;   // from the unfolded blade
-        const float bx = (float)px, by = py + 0.59f * ph, bw = (float)pw, bh = 0.41f * ph;
+        // (The HD band is taller as UI Scale grows, so its chart keeps its height under bigger words.)
+        const float share = std::clamp(0.41f * osd_vars.ui_scale, 0.22f, 0.9f);
+        const float bx = (float)px, by = py + (1.0f - share) * ph, bw = (float)pw, bh = share * ph;
         const float x = mix(fx, bx, e), y = mix(fy, by, e), w = mix(ow, bw, e), h = mix(fh2, bh, e);
         // Soft at the top, so the picture runs into it.
         px_fill(x, y, w, h * 0.14f, T.ground, 0.45f * t);
