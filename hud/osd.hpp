@@ -1058,6 +1058,10 @@ class OSD : public display::VideoListener {
         void air_pwr_text(const gnd::LinkStats& link, char* out, size_t n) const;
         void draw_backdrop(Frame& f);            // hud_idle.cpp
         void draw_idle_title(Frame& f);
+        // The idle screen's label: the receiver ("HD", white) and its state
+        // ("Ready", the theme's accent; a state in the quiet grey while it is
+        // not ready).
+        void idle_label(const char** word, const char** state, bool* ready) const;
         void draw_shade(Frame& f);               // hud_strip.cpp
         void draw_top_strip(Frame& f);
         void draw_link_edge(Frame& f);
