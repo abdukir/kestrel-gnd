@@ -441,12 +441,14 @@ void OSD::frame_video(Frame& f) {
     auto& video_active = f.video_active;
     // --- BACKGROUND VIDEO / WARP-ZOOM STATE MACHINE ---
     now_us = get_time_us();
+    bool restart_bg = false;
     {
         pthread_mutex_lock(&osd_mutex);
         prev_vs = video_state_; // snapshot BEFORE any changes this frame
-        // State is one-way: BACKGROUND → TRANSITION → LIVE.
-        // Once FPV is received we stay in LIVE and show the frozen last frame on
-        // disconnect. The background video is never restarted after first FPV lock.
+        // BACKGROUND → TRANSITION → LIVE, and back to BACKGROUND only with
+        // DISPLAY > No Signal IDLE SCREEN (below): with LAST PICTURE the frozen
+        // last frame stays on disconnect, and the background video is not
+        // restarted after the first FPV lock.
         // Advance transition.
         if (video_state_ == VideoState::TRANSITION) {
             if (TRANSITION_DURATION_US <= 0.0f) {
@@ -465,12 +467,28 @@ void OSD::frame_video(Frame& f) {
                 }
             }
         }
+        // DISPLAY > No Signal IDLE SCREEN: the picture gone for a while takes
+        // the HUD back to the idle screen (the background video again, if it
+        // is on), and the next keyframe brings it in by the warp - LAST
+        // PICTURE keeps the frozen last frame, as LIVE always did.
+        if (no_signal_.load(std::memory_order_relaxed) == base::kNoSignalIdle &&
+            video_state_ != VideoState::BACKGROUND) {
+            const uint64_t last = last_fpv_frame_us_;
+            if (last && now_us > last && now_us - last >= base::kNoSignalIdleAfterUs) {
+                video_state_ = VideoState::BACKGROUND;
+                reveal_wait_us_ = 0;
+                idle_return_ = true;
+                restart_bg = true;
+                printf("[OSD] no picture for %.1f s - back to the idle screen\n", (now_us - last) / 1e6);
+            }
+        }
         vs = video_state_;
         pthread_mutex_unlock(&osd_mutex);
     }
+    if (restart_bg && bg_video_enabled && bg_player_) bg_player_->start();   // (outside the mutex: start() blocks)
 
     // Stop bg video decode once warp-zoom completes (outside mutex — stop() blocks).
-    // It is never restarted: after FPV lock the frozen last frame stays on screen.
+    // (Restarted only by No Signal IDLE SCREEN's return, above.)
     if (bg_video_enabled && bg_player_ &&
         prev_vs == VideoState::TRANSITION && vs == VideoState::LIVE) {
         fprintf(stderr, "[BgVideo] FPV connected — stopping background decode\n");

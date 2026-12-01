@@ -323,6 +323,12 @@ int OSD::disp_row(int shown) const {
 }
 
 const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
+    if (tab == 3 && disp_row(i) == kDispNoSignal) {
+        if (menu_no_signal == base::kNoSignalIdle)
+            return "While no picture comes: back to the idle screen after 1.5 s, "
+                   "and into the picture again with the first one.";
+        return "While no picture comes: the last picture stays on the screen.";
+    }
     if (tab == 3 && disp_row(i) == kDispFrameMode) {
         // Lowest latency first; what each one costs.
         switch (menu_frame_mode) {
@@ -684,6 +690,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
             {"Picture Size", 1, "Shrink the whole picture if your optics clip the edges."},
             {"UI Scaling", 1, "Size of the HUD's type. The panels stay put."},
             {"Brightness", 1, "Panel backlight. Lifts video and HUD together."},
+            {"No Signal", 1, ""},   // see menu_help_text
             // How pictures are timed onto the screen: worth leaving alone
             // unless chasing latency or smoothness. The screen's mode first,
             // as Refresh Sync can only hold one that suits the camera.
@@ -1246,6 +1253,14 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
             }
         } else if (row == kDispBgVideo) {
             menu_bg_video = menu_step(menu_bg_video ? 1 : 0, dir, 2) != 0;
+        } else if (row == kDispNoSignal) {
+            // IDLE SCREEN or LAST PICTURE, applied as it is stepped.
+            const int was = menu_no_signal == base::kNoSignalIdle ? 0 : 1;
+            menu_no_signal = menu_step(was, dir, 2) == 0 ? base::kNoSignalIdle : base::kNoSignalLast;
+            if (!menu_stepping_) {
+                no_signal_ = menu_no_signal;
+                settings_.set(base::setting::no_signal, menu_no_signal);
+            }
         } else if (row == kDispTheme) {
             int n = hud_theme_count();
             menu_hud_theme = menu_step(menu_hud_theme, dir, n);
@@ -1514,6 +1529,8 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
                 snprintf(val_buf, cap, "< %.1fx >", menu_ui_scale);
             } else if (row == kDispBgVideo) {
                 snprintf(val_buf, cap, "< %s >", menu_bg_video ? "ON" : "OFF");
+            } else if (row == kDispNoSignal) {
+                snprintf(val_buf, cap, "< %s >", menu_no_signal == base::kNoSignalIdle ? "IDLE SCREEN" : "LAST PICTURE");
             } else if (row == kDispTheme) {
                 snprintf(val_buf, cap, "< %s >", hud_theme_at(menu_hud_theme).name);
             } else if (row == kDispPicture) {

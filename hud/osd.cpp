@@ -83,6 +83,7 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
     menu_dvr_source = dvr_source_now();
     show_all_adapters = true;
     bg_video_enabled = settings_.get(hud::setting::bg_video_enabled);
+    no_signal_ = settings_.get(base::setting::no_signal);
     link_edge_on_ = settings_.get(hud::setting::link_edge_warning);
     hud_debug = settings_.get(hud::setting::hud_debug);
     // The freestyle tricks: on or off, and the best flight so far.

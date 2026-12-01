@@ -185,6 +185,7 @@ void OSD::handle_key(int key) {
              menu_ui_scale = osd_vars.ui_scale;
              menu_picture_scale = dev->picture_scale();
              menu_bg_video = bg_video_enabled;
+             menu_no_signal = no_signal_.load();
              menu_frame_mode = g_frame_mode.load();
              {
                  const display::RefreshSync rs = refresh_sync();

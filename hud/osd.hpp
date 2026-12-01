@@ -9,6 +9,7 @@
 #include <map>
 
 #include "base/settings.hpp"
+#include "base/no_signal.hpp"
 #include "display/display.hpp"
 #include "display/hud_layer.hpp"
 #include "display/video_listener.hpp"
@@ -193,6 +194,13 @@ class OSD : public display::VideoListener {
         static constexpr float    kRevealMbps      = 5.0f;
         static constexpr uint64_t kRevealTimeoutUs = 5000000;
         uint64_t reveal_wait_us_ = 0;   // the first clean picture of the wait, 0 = none yet
+        // DISPLAY > No Signal (base::NoSignal). IDLE SCREEN: the picture gone
+        // for kNoSignalIdleAfterUs takes the HUD back to the idle screen
+        // (frame_video), and the next keyframe warps it in again at once -
+        // idle_return_: no wait for the bitrate, which is the first
+        // connection's (notify_video_frame).
+        std::atomic<int> no_signal_{base::kNoSignalIdle};
+        bool idle_return_ = false;
 
         BgVideoPlayer* bg_player_ = nullptr;
 
@@ -635,7 +643,7 @@ class OSD : public display::VideoListener {
         // so a listed index goes through disp_row(). Screen Mode, before them,
         // never moves (its pending choice is menu_dirty[3][kDispScreenMode]).
         enum DisplayRow {
-            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness,
+            kDispTheme = 0, kDispBgVideo, kDispPicture, kDispUiScale, kDispBrightness, kDispNoSignal,
             kDispHdrAdvanced, kDispScreenMode, kDispRefreshSync, kDispSyncMargin, kDispFrameMode,
             kDispSyncSlice
         };
@@ -677,6 +685,7 @@ class OSD : public display::VideoListener {
         void menu_log_applied(const char* how);
         bool menu_show_all_adapters = false;
         bool menu_bg_video = true;
+        int  menu_no_signal = base::kNoSignalIdle;
         int  menu_hud_reactivity = 2;
         bool menu_hud_debug = false;
         int menu_trick_mode_ = 1;
