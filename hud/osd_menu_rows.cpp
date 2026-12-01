@@ -13,11 +13,13 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
     // the tuning rows take over. Pairing is a baseband operation and does not
     // depend on the rf_caps bits, which only describe what the radio lets us
     // tune, so this row never looks at them.
+    // The receiver first, in both lists: which radio this is decides what the
+    // rest of the tab is.
+    if (analog_installed()) v.push_back({"Analog Receiver", 18});
     if (osd_vars.radio_link.state != 2) {
         v.push_back({"Bind", 9});
         // Also unlinked: a firmware that does not link is the time to switch.
         v.push_back({"VRX Radio Firmware", 13});
-        if (analog_installed()) v.push_back({"Analog Receiver", 18});
         return v;
     }
     // Channel opens the channel page. Channel Hop (id 7) was the other half of
@@ -40,7 +42,6 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
     // below it; stock: 20 or 40, the radio restarts).
     v.push_back({"Max Bandwidth", 11});
     v.push_back({"VRX Radio Firmware", 13});
-    if (analog_installed()) v.push_back({"Analog Receiver", 18});
     // Open8030 on the goggle: which of its radio configs it runs.
     if (link_->radio_fw == 1) v.push_back({"Link Profile", 17});
     // MCS, Bandwidth and LNA Mode were removed rather than left visible.
