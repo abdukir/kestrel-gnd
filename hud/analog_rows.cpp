@@ -19,6 +19,15 @@ void AnalogRows::seed(const gnd::AnalogState& s) {
     sharp = s.sharpness;
     nr = s.noise_reduction ? 1 : 0;
     colour = s.colour ? 1 : 0;
+    follow(s);
+}
+
+void AnalogRows::follow(const gnd::AnalogState& s) {
+    sharp = s.sharpness;
+    nr = s.noise_reduction ? 1 : 0;
+    colour = s.colour ? 1 : 0;
+    if (s.freq_mhz > 0) freq = s.freq_mhz;
+    for (int i = 0; i < gnd::kAnalogOptCount; i++) opt[i] = s.opt[i];
 }
 
 bool AnalogRows::change(int id, int dir, const std::function<int(int, int, int)>& step, bool apply, gnd::Analog* a) {
@@ -30,8 +39,20 @@ bool AnalogRows::change(int id, int dir, const std::function<int(int, int, int)>
     case kSharpness: sharp = step(sharp, dir, 4); if (tell) a->set_sharpness(sharp); return true;
     case kNoiseReduction: nr = step(nr, dir, 2); if (tell) a->set_noise_reduction(nr != 0); return true;
     case kColour: colour = step(colour, dir, 2); if (tell) a->set_colour(colour != 0); return true;
-    default: return false;
+    case kFrequency:
+        freq = kFreqMin + step(std::clamp(freq, kFreqMin, kFreqMax) - kFreqMin, dir, kFreqMax - kFreqMin + 1);
+        if (tell) a->tune(freq);
+        return true;
+    default: break;
     }
+    if (!is_option(id)) return false;
+    const int i = id - kOptBase;
+    const gnd::AnalogOptInfo& o = gnd::kAnalogOpts[i];
+    const int n = (o.max - o.min) / o.step + 1;
+    const int at = (std::clamp(opt[i], o.min, o.max) - o.min) / o.step;
+    opt[i] = o.min + step(at, dir, n) * o.step;
+    if (tell) a->set_option(i, opt[i]);
+    return true;
 }
 
 bool AnalogRows::value(int id, char* buf, size_t cap) const {
@@ -43,7 +64,11 @@ bool AnalogRows::value(int id, char* buf, size_t cap) const {
     case kSharpness: v = kSharp[std::clamp(sharp, 0, 3)]; break;
     case kNoiseReduction: v = nr ? "ON" : "OFF"; break;
     case kColour: v = colour ? "ON" : "OFF"; break;
-    default: return false;
+    case kFrequency: snprintf(buf, cap, "< %d MHz >", freq); return true;
+    default:
+        if (!is_option(id)) return false;
+        gnd::analog_opt_text(id - kOptBase, opt[id - kOptBase], buf, cap);
+        return true;
     }
     snprintf(buf, cap, "< %s >", v);
     return true;

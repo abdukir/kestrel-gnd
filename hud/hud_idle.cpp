@@ -301,3 +301,4 @@ void OSD::idle_label(const char** word, const char** state, bool* ready) const {
     *word = "Analog";
     if (analog_.mode == gnd::ANALOG_ENTERING) { *state = "Starting"; *ready = false; }
 }
+

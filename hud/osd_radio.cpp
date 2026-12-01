@@ -77,6 +77,19 @@ void OSD::sync_radio() {
             analog_seen_mode_ = analog_.mode;
             an_rows_.seed(analog_);
         }
+        // Its settings changed (a preset loaded, the picture reset, a channel
+        // tuned from the channel page): the rows show them. (A row's own
+        // change comes back as the same value.)
+        {
+            uint32_t sig = 2166136261u;
+            auto mix = [&](int v) { sig = (sig ^ (uint32_t)v) * 16777619u; };
+            mix(analog_.freq_mhz); mix(analog_.sharpness); mix(analog_.noise_reduction); mix(analog_.colour);
+            for (int v : analog_.opt) mix(v);
+            if (sig != an_follow_sig_) {
+                an_follow_sig_ = sig;
+                if (analog_.mode == gnd::ANALOG_ON) an_rows_.follow(analog_);
+            }
+        }
         if (analog_on()) {
             gnd::LinkStats a{};
             a.state = analog_.locked ? gnd::kLinkUp : 0;
@@ -166,6 +179,10 @@ void OSD::follow_air(const air::CameraState& c) {
 
 void OSD::analog_dvr() {
     const bool on = analog_on();
+    // DVR > When Signal Lost PAUSE: the screen recording takes nothing in
+    // while the analog receiver has no picture.
+    DvrRecorder::instance().set_paused(on && menu_dvr_on_loss == 1 && analog_.mode == gnd::ANALOG_ON &&
+                                       !analog_.locked);
     if (on != analog_dvr_screen_) {
         analog_dvr_screen_ = on;
         // (No recording runs across the switch: the switch stops it, and a

@@ -32,6 +32,7 @@ struct FakeAnalog : gnd::Analog {
     void set_no_signal(int m) override { told.push_back("nosig " + std::to_string(m)); }
     void search() override { told.push_back("search"); }
     void search_cancel() override { told.push_back("cancel"); }
+    void set_option(int id, int v) override { told.push_back("opt " + std::to_string(id) + " " + std::to_string(v)); }
 };
 
 // OSD::menu_step: wraps, or stops at the ends while the menu walks a row.
@@ -136,6 +137,54 @@ int main() {
     CHECK(a.told.size() == n && w.ant == before.ant && w.rx == before.rx);
     // No receiver (not on this box): the menu's value still moves.
     CHECK(w.change(R::kAntenna, +1, step, true, nullptr) && w.ant == 1);
+
+    // The options (system/gnd/analog_options.hpp): their defaults as shown,
+    // the walk lists every value in its steps and tells nothing, a press
+    // tells set_option once with the new value, the ends wrap.
+    {
+        hud::AnalogRows o;
+        const int fine = R::kOptBase + gnd::kOptFineTune, bright = R::kOptBase + gnd::kOptBrightness,
+                  contrast = R::kOptBase + gnd::kOptContrast, gain = R::kOptBase + gnd::kOptGain,
+                  hi = R::kOptBase + gnd::kOptHighlights, aspect = R::kOptBase + gnd::kOptAspect;
+        CHECK(R::is_option(fine) && R::is_option(R::kOptBase + gnd::kAnalogOptCount - 1) &&
+              !R::is_option(R::kOptBase + gnd::kAnalogOptCount) && !R::is_option(R::kColour));
+        CHECK(o.value(fine, v, sizeof v) && !strcmp(v, "< AUTO >"));
+        CHECK(o.value(gain, v, sizeof v) && !strcmp(v, "< AUTO >"));
+        CHECK(o.value(bright, v, sizeof v) && !strcmp(v, "< +0 >"));
+        CHECK(o.value(contrast, v, sizeof v) && !strcmp(v, "< 100 % >"));
+        CHECK(o.value(hi, v, sizeof v) && !strcmp(v, "< ROLL OFF >"));
+        CHECK(o.value(aspect, v, sizeof v) && !strcmp(v, "< 4:3 >"));   // the camera's shape
+        FakeAnalog b;
+        CHECK(walk(o, fine, &b) == std::vector<std::string>({"< AUTO >", "< -3 MHz >", "< -2 MHz >", "< -1 MHz >",
+                                                             "< +0 MHz >", "< +1 MHz >", "< +2 MHz >", "< +3 MHz >"}));
+        CHECK(walk(o, hi, &b) == std::vector<std::string>({"< CUT AT 100 >", "< ROLL OFF >", "< STRONG >"}));
+        CHECK(b.told.empty() && o.opt[gnd::kOptFineTune] == gnd::kFineTuneAuto);
+        CHECK(o.change(bright, +1, step, true, &b) && o.opt[gnd::kOptBrightness] == 5);   // steps of 5
+        CHECK(b.told.size() == 1 && b.told.back() == "opt " + std::to_string(gnd::kOptBrightness) + " 5");
+        o.change(contrast, -1, step, true, &b);
+        CHECK(o.opt[gnd::kOptContrast] == 90 && b.told.back() == "opt " + std::to_string(gnd::kOptContrast) + " 90");
+        o.change(fine, -1, step, true, &b);                                   // AUTO wraps to +3
+        CHECK(o.opt[gnd::kOptFineTune] == 3);
+        o.opt[gnd::kOptContrast] = 999;                                       // out of range: from the nearest
+        o.change(contrast, +1, step, true, &b);
+        CHECK(o.opt[gnd::kOptContrast] == 50);                                // 150 + a step wraps
+
+        // Frequency: 1 MHz a step, told as a tune.
+        o.freq = 5740;
+        CHECK(o.change(R::kFrequency, +1, step, true, &b) && o.freq == 5741 && b.told.back() == "tune 5741");
+        CHECK(o.value(R::kFrequency, v, sizeof v) && !strcmp(v, "< 5741 MHz >"));
+        o.freq = R::kFreqMax;
+        o.change(R::kFrequency, +1, step, true, &b);
+        CHECK(o.freq == R::kFreqMin);
+
+        // follow(): the receiver's own changes (a preset loaded) reach the rows.
+        gnd::AnalogState s;
+        s.opt[gnd::kOptSaturation] = 140;
+        s.sharpness = 0;
+        s.freq_mhz = 5800;
+        o.follow(s);
+        CHECK(o.opt[gnd::kOptSaturation] == 140 && o.sharp == 0 && o.freq == 5800);
+    }
 
     if (fails) { std::printf("%d failure(s)\n", fails); return 1; }
     std::printf("analog_rows_test: ok\n");

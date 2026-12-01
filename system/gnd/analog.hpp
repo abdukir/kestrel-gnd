@@ -5,6 +5,7 @@
 // carries the analog receiver's state and settings.
 #include <cstdint>
 
+#include "system/gnd/analog_options.hpp"
 #include "system/part.hpp"
 
 namespace gnd {
@@ -39,7 +40,19 @@ struct AnalogState {
     int sharpness = 2;          // 0 soft .. 3 crisp
     bool noise_reduction = true;
     bool colour = true;
+    int opt[kAnalogOptCount];   // the rest of them (analog_options.hpp), by AnalogOpt
+    // The signal in more detail (RADIO's SIGNAL rows).
+    int gain_now = 0;           // the radio's gain in use
+    int ant_a_pct = -1;         // how much of the last few seconds came from antenna A (-1: not known)
+    int steady_pct = 0;         // how steadily the picture holds its sync: 100 no line lock lost lately, 0 no picture
+    uint64_t frames_lost = 0;   // stream frames the radio sent that never came
+    bool burst_locked = false;  // the colour decoder holds the burst
+    float sc_off_hz = 0;        // the camera's subcarrier against the receiver's clock
+    // RADIO > Diagnostic Capture: 0 none yet, 1 capturing, 2 saved (diag_file), 3 failed (diag_file says why)
+    int diag = 0;
+    char diag_file[64] = {0};
     char error[64] = {0};       // why the last switch failed ("" = it did not)
+    AnalogState() { for (int i = 0; i < kAnalogOptCount; i++) opt[i] = kAnalogOpts[i].def; }
 };
 
 class Analog : public Part<AnalogState> {
@@ -62,6 +75,15 @@ public:
     // order); the receiver tunes back when it ends or is cancelled.
     virtual void search() = 0;
     virtual void search_cancel() = 0;
+    // The options of analog_options.hpp (AnalogOpt), each applied at once
+    // and kept.
+    virtual void set_option(int id, int value) { (void)id; (void)value; }
+    // VIDEO > Reset Picture: the picture's options (kPictureOpts), Sharpness,
+    // Noise Reduction and Colour back to their defaults.
+    virtual void picture_reset() {}
+    // One second of the radio's raw samples and the engine's state, as one
+    // .zip in the recordings folder, for a bug report (state().diag).
+    virtual void diag_capture() {}
 };
 
 }  // namespace gnd

@@ -182,6 +182,7 @@ void OSD::handle_key(int key) {
              menu_zone_gen_ = zones::generation();
              menu_licence_ = zones::licensed() ? 1 : 0;
              menu_hud_style = hud_style;
+             menu_analog_hud = analog_hud;
              menu_volt_mode = volt_mode;
              menu_ui_scale = osd_vars.ui_scale;
              menu_picture_scale = dev->picture_scale();
@@ -393,7 +394,10 @@ void OSD::handle_key(int key) {
         if (menu_open) {
             menu_mark_dirty(false);      // committing is what clears the marker
             menu_log_applied("enter");
-            if (menu_tab == 0) {
+            if (analog_tab(menu_tab)) {   // the analog receiver's VIDEO, RADIO and INFO
+                const auto rows = analog_items(menu_tab);
+                if (menu_index >= 0 && menu_index < (int)rows.size()) analog_row_enter(rows[menu_index].second);
+            } else if (menu_tab == 0) {
                 // 0x01 = video mode (routed to SET_CHN_RES in main); 0x300+n are
                 // the AR8030 camera settings, kept out of the kestrel-air id space.
                 // A camera row the air unit does not apply sends nothing.
@@ -549,7 +553,9 @@ void OSD::handle_key(int key) {
                     DvrRecorder::instance().set_screen_mode(dvr_screen);
                 }
             } else if (menu_tab == kTabSystem) {
-                if (menu_index == kSysWifi && platform::caps().wifi_ap) {
+                if (menu_index == sys_diag_row()) {
+                    if (parts_.analog) parts_.analog->diag_capture();
+                } else if (menu_index == kSysWifi && platform::caps().wifi_ap) {
                     wifi_ap_set(menu_wifi_ap != 0);   // for this session only
                 }
             }

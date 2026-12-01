@@ -22,6 +22,7 @@ void OSD::render_frame() {
     draw_arena_left(f);
     draw_arena_right(f);
     draw_canopy(f);
+    draw_analog_hud(f);
     draw_betaflight(f);
     draw_tricks(f);
     draw_link_edge(f);
@@ -584,7 +585,7 @@ void OSD::measure_link(Frame& f) {
     // The recording, for the canopy's REC and the arena's.
     if (DvrRecorder::instance().is_recording()) {
         if (rec_started_us == 0) rec_started_us = get_time_us();
-        canopy.rec_active = true;
+        canopy.rec_active = menu_rec_mark != 0;   // DVR > REC Mark
         canopy.rec_secs   = (unsigned)((get_time_us() - rec_started_us) / 1000000ULL);
     } else {
         rec_started_us = 0;

@@ -78,6 +78,8 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
     // main() does initialise from the same key) was in screen mode - two views
     // of one setting, silently disagreeing.
     dvr_screen = settings_.get(dvr::setting::dvr_screen);
+    menu_rec_mark = settings_.get(dvr::setting::dvr_rec_mark) ? 1 : 0;
+    menu_dvr_on_loss = settings_.get(dvr::setting::dvr_on_loss) != 0 ? 1 : 0;
     dvr_dir_ = settings_.get(dvr::setting::dvr_dir);
     menu_brightness = settings_.get(hud::setting::brightness);
     if (dev) dev->set_display_property("brightness", menu_brightness);
@@ -175,6 +177,8 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
     }
     menu_bf_osd = bf_osd;
     menu_hud_style = hud_style;
+    analog_hud = std::clamp(settings_.get(hud::setting::hud_analog), 0, kAnalogHudCount - 1);
+    menu_analog_hud = analog_hud;
     menu_volt_mode = volt_mode;
     menu_wifi_ap = wifi_ap_on() ? 1 : 0;   // off after boot; see wifi_ap.hpp
     menu_show_all_adapters = true;

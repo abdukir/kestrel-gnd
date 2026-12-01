@@ -20,7 +20,8 @@
 // the lanes, so what a channel would share is in view.
 //
 // Keys: left/right along the lane, by frequency (on the SCAN row: SCAN, then
-// the pictures found); up/down between lanes, landing on the channel nearest
+// the pictures found; LEFT on SCAN itself switches what it measures, ALL 88
+// channels or the COMMON 48 of bands A B E F R L - gnd::kOptSearchBands); up/down between lanes, landing on the channel nearest
 // in frequency (up from lane A: the SCAN row); OK tunes (on SCAN: starts or
 // stops the search; on a picture found: tunes it); Back closes the page.
 //
@@ -148,6 +149,11 @@ void OSD::achan_key(int key) {
     }
     if (left || right) {
         if (achan_band_ < 0) {
+            if (left && achan_scan_sel_ == 0) {   // SCAN's bands: ALL 88 or COMMON 48
+                if (!analog_.search_active)
+                    parts_.analog->set_option(gnd::kOptSearchBands, analog_.opt[gnd::kOptSearchBands] ? 0 : 1);
+                return;
+            }
             achan_scan_sel_ = std::clamp(achan_scan_sel_ + (right ? 1 : -1), 0, nf);
             return;
         }
@@ -278,7 +284,9 @@ bool OSD::draw_analog_band(int W, int H, float band_x, float band_y, float band_
         auto fits = [&](const char* s_, float x_, float size) { return x_ + tw(s_, size) <= rx; };
         float x = 2.2f;
         if (cb < 0 && ssel == 0) {
+            const bool common = a.opt[gnd::kOptSearchBands] == 1;
             x += txt("SCAN", x, h1y, h1, T.text) + 1.4f * uis;
+            if (!a.search_active) x += txt(common ? "COMMON 48" : "ALL 88", x, h2y, h2, T.data) + 1.4f * uis;
             if (a.search_active) {
                 snprintf(b, sizeof(b), "MEASURING %d OF %d", a.search_done, a.search_total);
                 if (fits(b, x, h2)) txt(b, x, h2y, h2, T.data);
@@ -288,7 +296,9 @@ bool OSD::draw_analog_band(int W, int H, float band_x, float band_y, float band_
                 if (fits(b, x, h2)) txt(b, x, h2y, h2, nf ? T.accent : T.quiet);
                 txt_fit(nf ? "RIGHT: step through them.  OK: scan again" : "OK: scan again", 2.2f, h3y, h3, T.quiet, line2_w);
             } else {
-                txt_fit("OK: measure every channel and find the pictures", 2.2f, h3y, h3, T.quiet, line2_w);
+                txt_fit(common ? "OK: measure bands A B E F R L and find the pictures.  LEFT: all 88"
+                               : "OK: measure every channel and find the pictures.  LEFT: the common 48",
+                        2.2f, h3y, h3, T.quiet, line2_w);
             }
         } else {
             const int i = cb >= 0 ? cb * 8 + cc : found[ssel - 1];
@@ -486,7 +496,7 @@ bool OSD::draw_analog_band(int W, int H, float band_x, float band_y, float band_
     // The keys, along the bottom.
     const char* keys = cb >= 0 ? "LEFT / RIGHT  CHANNEL      UP / DOWN  BAND      OK  TUNE      BACK  CLOSE"
                      : ssel > 0 ? "LEFT / RIGHT  PICTURES FOUND      DOWN  BANDS      OK  TUNE      BACK  CLOSE"
-                     : "OK  SCAN      RIGHT  PICTURES FOUND      DOWN  BANDS      BACK  CLOSE";
+                     : "OK  SCAN      LEFT  ALL / COMMON      RIGHT  PICTURES FOUND      DOWN  BANDS      BACK  CLOSE";
     txt_fit(keys, 50.0f, band_h - foot_h + 0.7f * uis, 1.3f * uis, T.quiet, 95.6f, 1);
     px_flush();
     return moving;

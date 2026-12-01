@@ -11,6 +11,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <thread>
 
 #include "analog/analog_system.hpp"
 #include "base/no_signal.hpp"
@@ -48,6 +50,9 @@ public:
     void set_no_signal(int mode) override;
     void search() override;
     void search_cancel() override;
+    void set_option(int id, int value) override;
+    void picture_reset() override;
+    void diag_capture() override;
 
     // For the radio thread: analog is asked for; the session, until HD is
     // asked for again or stop. Called on a thread with normal scheduling
@@ -105,6 +110,21 @@ private:
     int rows_since_ = 0;
     int last_queued_ = -1;
     uint64_t signal_published_us_ = 0;   // the signal figures last published (poll_engine)
+
+    // The options (system/gnd/analog_options.hpp): told to the engine, or
+    // kept here for the fields' copy (Flip) and for the display (Aspect).
+    void apply_option(int id);
+    void apply_picture();
+    int opt(int id) const;
+    std::atomic<bool> flip_{false};   // applied as each field is copied (on_field, on_line)
+    float ant_a_ = -1.0f;   // antenna A's share of the last few seconds' frames (poll_engine)
+    double loss_rate_ = 0;  // line locks lost a second, over the last couple of seconds (poll_engine)
+    uint64_t loss_seen_ = 0;
+    // The diagnostic capture: on a thread of its own; the session waits for
+    // it before it stops the engine (diag_m_).
+    std::mutex diag_m_;
+    std::thread diag_thread_;
+    void diag_run();
 };
 
 }  // namespace analog

@@ -343,7 +343,7 @@ void OSD::draw_canopy_ui(int W, int H, const CanopyIn& geo) {
     // VIDEO needs a link: unlinked, the air unit's side holds RADIO (Bind) only.
     // Under the lock the keys take, the clamp too: menu_tab and menu_index are theirs as well.
     pthread_mutex_lock(&osd_mutex);
-    if (osd_vars.radio_link.state != 2 && menu_tab == 0) {
+    if (osd_vars.radio_link.state != 2 && menu_tab == 0 && !analog_on()) {   // (ANALOG: VIDEO is the receiver's picture)
         menu_tab = ui_side_tab_[1] = 1;
         menu_index = menu_first_selectable_row(menu_tab);
         menu_refresh_options();

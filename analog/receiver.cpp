@@ -2,6 +2,7 @@
 
 #include "system/gnd/analog_channels.hpp"
 #include "analog/settings.hpp"
+#include "hal/analog_view.hpp"
 #include "base/bus.hpp"
 #include "base/frame_mode.hpp"
 #include "base/time_util.h"
@@ -22,6 +23,8 @@
 #include <functional>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <vector>
 
 namespace analog {
 namespace {
@@ -36,6 +39,66 @@ inline int visible(int pal) { return pal ? 286 : 240; }
 inline int shown(int pal) { return pal ? 288 : 240; }
 // Lowest delay: a field handed over every this many rows (five times a field).
 constexpr int kRowsPerPart = 48;
+
+// An option's setting, by its row in the table.
+Setting<int> opt_setting(int id) { return Setting<int>{gnd::kAnalogOpts[id].key, gnd::kAnalogOpts[id].def}; }
+int clamp_opt(int id, int v) {
+    const gnd::AnalogOptInfo& o = gnd::kAnalogOpts[id];
+    return std::clamp(v, o.min, o.max);
+}
+
+// A .zip of stored entries (raw samples are noise to a compressor), enough
+// for a bug report to carry the capture and the engine's state as one file.
+uint32_t crc32_of(const uint8_t* p, size_t n) {
+    static uint32_t table[256];
+    static bool made = false;
+    if (!made) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        made = true;
+    }
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+struct ZipEntry { std::string name; const uint8_t* data; size_t len; };
+bool write_zip(const std::string& path, const std::vector<ZipEntry>& es) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    auto u16 = [&](uint32_t v) { fputc(v & 0xFF, f); fputc((v >> 8) & 0xFF, f); };
+    auto u32 = [&](uint32_t v) { u16(v & 0xFFFF); u16(v >> 16); };
+    const time_t t = time(nullptr);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    const uint32_t dtime = (uint32_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
+    const uint32_t ddate = (uint32_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
+    std::vector<uint32_t> offs, crcs;
+    for (const ZipEntry& e : es) {
+        offs.push_back((uint32_t)ftell(f));
+        crcs.push_back(crc32_of(e.data, e.len));
+        u32(0x04034b50); u16(10); u16(0); u16(0); u16(dtime); u16(ddate);
+        u32(crcs.back()); u32((uint32_t)e.len); u32((uint32_t)e.len);
+        u16((uint32_t)e.name.size()); u16(0);
+        fwrite(e.name.data(), 1, e.name.size(), f);
+        fwrite(e.data, 1, e.len, f);
+    }
+    const uint32_t cd = (uint32_t)ftell(f);
+    for (size_t i = 0; i < es.size(); i++) {
+        const ZipEntry& e = es[i];
+        u32(0x02014b50); u16(20); u16(10); u16(0); u16(0); u16(dtime); u16(ddate);
+        u32(crcs[i]); u32((uint32_t)e.len); u32((uint32_t)e.len);
+        u16((uint32_t)e.name.size()); u16(0); u16(0); u16(0); u16(0); u32(0); u32(offs[i]);
+        fwrite(e.name.data(), 1, e.name.size(), f);
+    }
+    const uint32_t cd_len = (uint32_t)ftell(f) - cd;
+    u32(0x06054b50); u16(0); u16(0); u16((uint32_t)es.size()); u16((uint32_t)es.size());
+    u32(cd_len); u32(cd); u16(0);
+    const bool ok = !ferror(f);
+    return fclose(f) == 0 && ok;
+}
 
 Receiver* g_rx = nullptr;   // the engine is a singleton, so is its sink
 void field_cb(void*, const uint8_t* luma, int lines, int pal, double, int, uint64_t) {
@@ -88,13 +151,18 @@ Receiver::Receiver(Settings& settings, const hal::Scanout* scanout, bool lowest_
     st_.noise_reduction = settings_.get(setting::analog_noise_reduction) != 0;
     st_.colour = settings_.get(setting::analog_colour) != 0;
     no_signal_ = settings_.get(base::setting::no_signal);
+    for (int i = 0; i < gnd::kAnalogOptCount; i++) st_.opt[i] = clamp_opt(i, settings_.get(opt_setting(i)));
+    flip_ = st_.opt[gnd::kOptFlip] != 0;
     // The receiver the box was last set to: started in it (the radio thread
     // starts analog first when this is set). Without the analog radio image
     // the box is an HD receiver, whatever the setting says.
     want_ = st_.installed && settings_.get(setting::analog_receiver);
 }
 
-Receiver::~Receiver() { free_buffers(); }
+Receiver::~Receiver() {
+    if (diag_thread_.joinable()) diag_thread_.join();
+    free_buffers();
+}
 
 gnd::AnalogState Receiver::state() const {
     std::lock_guard<std::mutex> l(m_);
@@ -160,21 +228,124 @@ void Receiver::set_no_signal(int mode) {
 
 void Receiver::search() {
     if (!running_) return;
+    // Search Bands COMMON: the first six bands (A B E F R L), the table's
+    // first 48 channels - their places in level[] are the same.
+    const int bands = opt(gnd::kOptSearchBands) == 1 ? gnd::kAnalogCommonBands : gnd::kAnalogBandCount;
     int khz[gnd::kAnalogBandCount * 8];
-    for (int b = 0; b < gnd::kAnalogBandCount; b++)
+    for (int b = 0; b < bands; b++)
         for (int c = 0; c < 8; c++) khz[b * 8 + c] = gnd::kAnalogBands[b].mhz[c] * 1000;
-    aa_search_start(khz, gnd::kAnalogBandCount * 8);
-    publish([](gnd::AnalogState& s) {
+    aa_search_start(khz, bands * 8);
+    publish([bands](gnd::AnalogState& s) {
         s.search_active = true;
         s.search_finished = false;
         s.search_done = 0;
-        s.search_total = gnd::kAnalogBandCount * 8;
+        s.search_total = bands * 8;
         memset(s.level, 0, sizeof s.level);
         memset(s.picture, 0, sizeof s.picture);
     });
 }
 void Receiver::search_cancel() {
     if (running_) aa_search_cancel();
+}
+
+int Receiver::opt(int id) const {
+    std::lock_guard<std::mutex> l(m_);
+    return st_.opt[id];
+}
+
+void Receiver::set_option(int id, int value) {
+    if (id < 0 || id >= gnd::kAnalogOptCount) return;
+    const int v = clamp_opt(id, value);
+    settings_.set(opt_setting(id), v);
+    publish([=](gnd::AnalogState& s) { s.opt[id] = v; });
+    apply_option(id);
+}
+
+// What an option does, now: to the engine while it runs (it is given them
+// all again at its start, apply_settings), the rest here.
+void Receiver::apply_option(int id) {
+    const int v = opt(id);
+    switch (id) {
+    case gnd::kOptFlip: flip_ = v != 0; return;
+    case gnd::kOptAspect: if (running_) hal::g_analog_aspect = v; return;
+    default: break;
+    }
+    if (!running_) return;
+    switch (id) {
+    // The radio's LO sits 3 MHz below the channel; AUTO leaves it there.
+    case gnd::kOptFineTune: aa_set_lo_offset(-3000 + (v == gnd::kFineTuneAuto ? 0 : v * 1000)); break;
+    case gnd::kOptGain: aa_set_gain(v == 0 ? -1 : 16 + 4 * v); break;   // levels 1 .. 10: gain 20 .. 56
+    case gnd::kOptBrightness: case gnd::kOptContrast: case gnd::kOptSaturation: case gnd::kOptHue:
+    case gnd::kOptGamma: case gnd::kOptBlackLevel: case gnd::kOptHighlights:
+        apply_picture();
+        break;
+    default: break;
+    }
+}
+
+void Receiver::apply_picture() {
+    static const int kSetup[] = {-1, 0, 75};   // Black Level: the standard's, 0 IRE, 7.5 IRE (tenths)
+    aa_picture_t p = {};
+    p.mode = 0;   // STANDARD
+    p.setup = kSetup[std::clamp(opt(gnd::kOptBlackLevel), 0, 2)];
+    p.brightness = opt(gnd::kOptBrightness);
+    p.contrast = opt(gnd::kOptContrast);
+    p.saturation = opt(gnd::kOptSaturation);
+    p.hue = opt(gnd::kOptHue);
+    p.gamma = opt(gnd::kOptGamma);
+    p.highlights = opt(gnd::kOptHighlights);
+    aa_set_picture(&p);
+}
+
+void Receiver::picture_reset() {
+    for (int id : gnd::kPictureOpts) set_option(id, gnd::kAnalogOpts[id].def);
+    set_sharpness(2);
+    set_noise_reduction(true);
+    set_colour(true);
+}
+
+// ---- the diagnostic capture ----------------------------------------------
+void Receiver::diag_capture() {
+    if (!running_ || state().diag == 1) return;
+    if (diag_thread_.joinable()) diag_thread_.join();
+    publish([](gnd::AnalogState& s) { s.diag = 1; s.diag_file[0] = 0; });
+    diag_thread_ = std::thread([this] { diag_run(); });
+}
+
+// One second of the stream as the radio sends it (the raw recording the
+// engine's rxfile replays), and the engine's state before and after, in
+// AnalogAscention_diag_<time>.zip in the recordings folder.
+void Receiver::diag_run() {
+    std::lock_guard<std::mutex> l(diag_m_);
+    auto done = [this](int how, const std::string& what) {
+        publish([&](gnd::AnalogState& s) { s.diag = how; snprintf(s.diag_file, sizeof s.diag_file, "%s", what.c_str()); });
+        printf("analog: diagnostic capture: %s\n", what.c_str());
+    };
+    if (!running_) { done(3, "NOT RECEIVING"); return; }
+    std::string info(65536, '\0');
+    size_t o = (size_t)aa_diag_info(&info[0], info.size());
+    const int frames = 2600;   // about a second
+    if (aa_diag_start(frames) != 0) { done(3, "NOT ENOUGH MEMORY"); return; }
+    const uint8_t* raw = nullptr;
+    size_t nraw = 0;
+    int r = 0;
+    for (int t = 0; t < 100 + frames / 100 && running_ && (r = aa_diag_poll(&raw, &nraw)) == 0; t++) usleep(50000);
+    if (r != 1) { aa_diag_release(); done(3, "NO SAMPLES FROM THE RADIO"); return; }
+    if (o < info.size()) o += (size_t)snprintf(&info[o], info.size() - o, "\n--- after the capture (%zu bytes)\n", nraw);
+    if (o < info.size()) o += (size_t)aa_diag_info(&info[o], info.size() - o);
+    info.resize(std::min(o, info.size()));
+    const time_t t = time(nullptr);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    char name[64];
+    strftime(name, sizeof name, "AnalogAscention_diag_%Y%m%d_%H%M%S.zip", &tm);
+    // (dvr::setting::dvr_dir by its key: the DVR is a layer above this one)
+    const std::string path = settings_.get(Setting<std::string>{"dvr_dir", "/media/dvr"}) + "/" + name;
+    const bool ok = write_zip(path, {{"capture.aar", raw, nraw},
+                                     {"engine.txt", (const uint8_t*)info.data(), info.size()}});
+    aa_diag_release();
+    if (ok) done(2, name);
+    else { unlink(path.c_str()); done(3, "COULD NOT WRITE THE CARD"); }
 }
 
 void Receiver::apply_settings() {
@@ -185,6 +356,10 @@ void Receiver::apply_settings() {
     aa_set_no_signal(engine_no_signal(no_signal_.load()));
     aa_set_antenna(settings_.get(setting::analog_antenna));
     aa_tune(settings_.get(setting::analog_freq_mhz) * 1000);
+    apply_option(gnd::kOptFineTune);
+    apply_option(gnd::kOptGain);
+    apply_option(gnd::kOptAspect);
+    apply_picture();
 }
 
 // ---- the pictures --------------------------------------------------------
@@ -321,15 +496,21 @@ void Receiver::on_field(const uint8_t* l, int lines, int pal) {
     uint8_t* y = bufs_[b].map;
     uint8_t* uv = y + (size_t)pitch_ * kRows;
     const uint8_t* ch = aa_field_chroma();
+    // Flip: each row into the one it has upside down - as it is copied, not
+    // swapped afterwards: the buffers are the display's, uncached, and
+    // reading them back is slow enough to lose fields.
+    const bool flip = flip_.load(std::memory_order_relaxed);
     for (int r = 0; r < vis; r++) {
         const int src = fa + r;
-        if (src < lines) memcpy(y + (size_t)r * pitch_, l + (size_t)src * kCols, kCols);
-        else memset(y + (size_t)r * pitch_, 16, kCols);
+        uint8_t* d = y + (size_t)(flip ? vis - 1 - r : r) * pitch_;
+        if (src < lines) memcpy(d, l + (size_t)src * kCols, kCols);
+        else memset(d, 16, kCols);
     }
     for (int j = 0; j < vis / 2; j++) {   // chroma is made on the even rows
         const int s0 = fa + 2 * j;
-        if (s0 < lines) memcpy(uv + (size_t)j * pitch_, ch + (size_t)(s0 & ~1) * kCols, kCols);
-        else memset(uv + (size_t)j * pitch_, 128, kCols);
+        uint8_t* d = uv + (size_t)(flip ? vis / 2 - 1 - j : j) * pitch_;
+        if (s0 < lines) memcpy(d, ch + (size_t)(s0 & ~1) * kCols, kCols);
+        else memset(d, 128, kCols);
     }
     queue(b, shown(pal), true);
 }
@@ -344,10 +525,13 @@ void Receiver::on_line(int row, const uint8_t* px, int pal) {
     if (r == 0) withheld_ = withhold();   // (decided at each field's top)
     if (withheld_) return;
     uint8_t* y = bufs_[line_buf_].map;
-    memcpy(y + (size_t)r * pitch_, px, kCols);
+    // Flip: each line into the row it has upside down.
+    const bool flip = flip_.load(std::memory_order_relaxed);
+    memcpy(y + (size_t)(flip ? vis - 1 - r : r) * pitch_, px, kCols);
     if (!(r & 1)) {   // the colour of a row pair is made on its even row
         uint8_t* uv = y + (size_t)pitch_ * kRows;
-        memcpy(uv + (size_t)(r / 2) * pitch_, aa_field_chroma() + (size_t)(row & ~1) * kCols, kCols);
+        memcpy(uv + (size_t)(flip ? vis / 2 - 1 - r / 2 : r / 2) * pitch_,
+               aa_field_chroma() + (size_t)(row & ~1) * kCols, kCols);
     }
     if (++rows_since_ >= kRowsPerPart && r + 1 < vis) {
         rows_since_ = 0;
@@ -365,6 +549,16 @@ void Receiver::poll_engine() {
     aa_search_t q;
     aa_search_get(&q);
     const bool can_hold = aa_can_force_antenna() != 0;
+    // Steadiness: the line locks the engine lost a second (its sync slipping
+    // on a weak or broken-up signal), over about 2 s (a poll is 50 ms).
+    {
+        const double d = loss_seen_ && s.lock_losses >= loss_seen_ ? (double)(s.lock_losses - loss_seen_) : 0.0;
+        loss_seen_ = s.lock_losses;
+        loss_rate_ += (d / 0.05 - loss_rate_) / 40.0;
+    }
+    // Antenna A's share, over the last few seconds of a picture (a poll is
+    // 50 ms: a time constant of about 3 s).
+    if (s.locked) ant_a_ = ant_a_ < 0 ? (s.antenna == 0 ? 1.0f : 0.0f) : ant_a_ + ((s.antenna == 0 ? 1.0f : 0.0f) - ant_a_) / 64.0f;
     // The display lock and the screen mode follow the camera's rate.
     if (s.locked) {
         g_camera_lines.store(visible(s.pal), std::memory_order_relaxed);
@@ -401,6 +595,18 @@ void Receiver::poll_engine() {
     a.quality = s.locked ? quality_of(s.cn_db) : 0;
     a.lock_losses = s.lock_losses;
     a.blocks_dropped = s.blocks_dropped;
+    a.frames_lost = s.frames_lost;
+    a.gain_now = s.gain;
+    a.ant_a_pct = ant_a_ < 0 ? -1 : (int)(ant_a_ * 100.0f + 0.5f);
+    // Full with no line lock lost lately, half at 4 a second; none without a picture.
+    a.steady_pct = s.locked ? (int)(100.0 / (1.0 + loss_rate_ / 4.0) + 0.5) : 0;
+    {
+        aa_colour_info_t ci = {};
+        aa_colour_info(&ci);
+        a.burst_locked = s.locked && ci.burst_locked;
+        const double nominal = s.pal ? 4433618.75 : 3579545.45;   // the standards' subcarriers
+        a.sc_off_hz = ci.sc_hz > 0 ? (float)(ci.sc_hz - nominal) : 0.0f;
+    }
     publish([&](gnd::AnalogState& st) {
         // (only the receiver's own figures: a setting changed meanwhile stays)
         st.locked = a.locked; st.pal = a.pal; st.antenna = a.antenna; st.can_hold_antenna = a.can_hold_antenna;
@@ -408,6 +614,9 @@ void Receiver::poll_engine() {
         st.search_done = a.search_done; st.search_total = a.search_total;
         memcpy(st.level, a.level, sizeof st.level); memcpy(st.picture, a.picture, sizeof st.picture);
         st.cn_db = a.cn_db; st.quality = a.quality; st.lock_losses = a.lock_losses; st.blocks_dropped = a.blocks_dropped;
+        st.frames_lost = a.frames_lost; st.gain_now = a.gain_now; st.ant_a_pct = a.ant_a_pct;
+        st.steady_pct = a.steady_pct;
+        st.burst_locked = a.burst_locked; st.sc_off_hz = a.sc_off_hz;
     });
 }
 
@@ -447,7 +656,9 @@ void Receiver::run(const std::atomic<bool>& stop) {
     }
     publish([](gnd::AnalogState& s) { s.mode = gnd::ANALOG_LEAVING; s.locked = false; s.quality = 0; });
     printf("analog: leaving analog mode\n");
+    hal::g_analog_aspect = -1;   // the HD picture has the whole rectangle
     running_ = false;
+    { std::lock_guard<std::mutex> wait_for_capture(diag_m_); }   // a capture under way stops at running_, then lets go
     aa_stop();
     g_rx = nullptr;
     // The engine turned the client's heartbeat off (its echoes cost stream
