@@ -228,6 +228,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Asked of an air unit that has them (the P1's); and its exposure cap.
         o.link.strips=settings.get(radio::setting::ar8030_strips);
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
+        o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
         o.link.tx_power_mw=o.link.tx_power_want_mw=settings.get(radio::setting::tx_power_mw);
         radio::Model radio_model(settings);
         bus::Waker updates;
