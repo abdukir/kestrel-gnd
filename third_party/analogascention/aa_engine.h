@@ -49,9 +49,16 @@ typedef struct {
 void aa_config_default(aa_config_t *c);
 
 /* Connects to the radio (which must already run the analog firmware image), sets it up and starts all threads.
- * 0 = running. */
+ * 0 = running; -1 = it did not start (the radio is let go again; aa_stop() is then not needed, and harmless), or a
+ * run is still on (aa_stop() first). The engine may be started again after aa_stop(), any number of times in one
+ * process: each run starts as in a fresh process (counters, queues, the demodulator, the gain, a search), except the
+ * frequency last tuned to, the antenna choice and the sharpness, which are the application's. */
 int  aa_start(const aa_config_t *cfg, const aa_sink_t *sink);
-void aa_stop(void);                       /* stops the stream and the threads */
+/* Stops the stream and the threads, closes the sample socket, lets the radio go and frees the demodulator. Returns
+ * once all of the engine's threads have ended; any number of calls (also without a run) are fine. Not to be called
+ * from the engine's callbacks; the application's own calls into the engine end before it. Until the next aa_start()
+ * the setters do nothing and the status reads zeros. */
+void aa_stop(void);
 int  aa_running(void);
 void aa_request_stop(void);               /* from a signal handler: makes aa_running() 0 */
 
@@ -67,16 +74,17 @@ void aa_set_antenna(int mode);
 int  aa_can_force_antenna(void);          /* 1 = the loaded radio image can hold one chain (stream mode 27) */
 
 /* Picture settings that live in the demodulator. */
-void aa_set_sharpness(int level);         /* 0 soft .. 3 crisp (2) */
+void aa_set_sharpness(int level);         /* 0 soft .. 3 flat .. 7 strong peaking (2) */
 void aa_set_noise_reduction(int on);
 void aa_set_colour(int on);
-/* The picture (docs/COLOUR.md; the fields as ardsp_picture_t in ardsp.h): mode 0 = STANDARD (decoded by the TV
- * standard: black from the back porch plus the setup, white from the sync height, colour against the line's own burst),
- * 2 = LEGACY (0.1.0's look; for comparing old recordings, not in the menu); setup -1 = by the standard (NTSC 7.5 IRE,
- * PAL 0) or tenths of IRE; brightness -30..30 levels; contrast 50..150 %; saturation 0..200 %; hue -30..30 degrees
- * (NTSC); gamma -5..5; highlights 0 cut at 100 IRE, 1 rolled off (default), 2 rolled off more. All of it in the
- * decoder at no cost per pixel, so recordings get it too. */
-typedef struct { int mode, setup, brightness, contrast, saturation, hue, gamma, highlights; } aa_picture_t;
+/* The picture (docs/COLOUR.md; the fields and their ranges as ardsp_picture_t in ardsp.h): mode 0 = STANDARD (decoded
+ * by the TV standard: black from the back porch plus the setup, white from the sync height, colour against the line's
+ * own burst), 2 = LEGACY (0.1.0's look; for comparing old recordings, not in the menu); setup -1 = by the standard
+ * (NTSC 7.5 IRE, PAL 0) or tenths of IRE -100..200; brightness -100..100 levels; contrast 0..300 %; saturation
+ * 0..400 %; hue -180..180 degrees (NTSC); gamma 30..300 (hundredths; 100 = none); highlights 0 cut at 100 IRE, 1 rolled
+ * off (default), 2 rolled off more; white 50..150 IRE (100); temp, tint -50..50 (0); levelfix 0 / 1 (0). All of it in
+ * the decoder (a table and per-line constants), so recordings get it too. */
+typedef struct { int mode, setup, brightness, contrast, saturation, hue, gamma, highlights, white, temp, tint, levelfix; } aa_picture_t;
 void aa_set_picture(const aa_picture_t *p);
 /* The colour decoder's view of the signal: subcarrier against the receiver's clock (Hz), the burst amplitude against
  * half the sync height in the colour path (1.0 = flat chain, standard burst), burst lock, black level in use (IRE). */

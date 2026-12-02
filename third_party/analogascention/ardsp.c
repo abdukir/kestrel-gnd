@@ -65,6 +65,7 @@ struct ardsp {
     float dci, dcq, dcx[2][2], iq_a, iq_b; double iq_r, iq_x; int iqbal; int dc_off; double hic;      // hic: relative extra length of every 16th sample interval                  // running I/Q DC offset (removed before the discriminator)
     ardsp_field_cb fcb; ardsp_line_cb lcb; void *user;
     int8_t tnr8[256];                 // tnr[] for differences -128 .. 127 (index + 128), for the NEON line loop
+    int clut_env; float off_u, off_v;  // picture: ARDSP_CLUT=1 (the level table always); the Cb / Cr offsets (pic_apply)
 };
 
 static inline int64_t prof_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
@@ -132,11 +133,16 @@ static void pic_apply(ardsp_t *d) {
     const ardsp_picture_t *p = &d->pic;
     const int legacy = p->mode == ARDSP_PIC_LEGACY;
 #define CLAMP_(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
-    const int ub = CLAMP_(p->brightness, -30, 30), uc = CLAMP_(p->contrast, 50, 150), us_ = CLAMP_(p->saturation, 0, 200);
-    const int uh = CLAMP_(p->hue, -30, 30), ug = CLAMP_(p->gamma, -5, 5), hl = CLAMP_(p->highlights, 0, 2);
+    const int ub = CLAMP_(p->brightness, -100, 100), uc = CLAMP_(p->contrast, 0, 300), us_ = CLAMP_(p->saturation, 0, 400);
+    const int uh = CLAMP_(p->hue, -180, 180), ug = p->gamma <= 0 ? 100 : CLAMP_(p->gamma, 30, 300), hl = CLAMP_(p->highlights, 0, 2);
+    const int uw = p->white <= 0 ? 100 : CLAMP_(p->white, 50, 150), ut = CLAMP_(p->temp, -50, 50), un = CLAMP_(p->tint, -50, 50);
+    const int ust = p->setup == -1 ? -1 : CLAMP_(p->setup, -100, 200);
 #undef CLAMP_
-    const int neutral_y = !ub && uc == 100 && !ug, neutral_c = us_ == 100 && uc == 100;
-    const double con = uc / 100.0, sat = us_ / 100.0, ge = pow(2.0, -ug / 10.0);
+    const int neutral_y = !ub && uc == 100 && ug == 100 && uw == 100, neutral_c = us_ == 100 && uc == 100 && uw == 100;
+    const double con = uc / 100.0, sat = us_ / 100.0, ge = 100.0 / ug;
+    // black (the setup) and the White level: the table's input is the line's value from black (0) to 100 IRE (255);
+    // White level W takes W IRE to 255 instead (kw = (100 - setup) / (W - setup)), the highlights rolling off above it
+    const double setup = ust < 0 ? (d->pal ? 0.0 : 7.5) : ust / 10.0, kw = (100.0 - setup) / (uw - setup);
     d->legacy = legacy;
     // Luma table: y = the line's linear value, 0 = black, 255 = white (100 IRE / 700 mV), up to 383 (150 %).
     // Highlights. The standard puts white at 100 IRE; FPV signals go above it: cameras' highlights at 105 - 110 IRE,
@@ -146,14 +152,15 @@ static void pic_apply(ardsp_t *d) {
     // 227.8 (89 IRE with setup): 100 IRE at 245, 110 IRE at 251, 120 IRE at 254 - white close to the top, the
     // super-whites still apart, as studio coding keeps headroom above 100 IRE. 0: straight, cut at 100 IRE; 2: K = 180,
     // 100 IRE at 227. ARDSP_WKNEE sets K by hand. LEGACY: 0.1.0's knee (from 160, ARDSP_KNEE).
-    // Then gamma (y^(2^(-g/10)) between black and white), contrast (a gain around black) and brightness (an offset).
+    // Then gamma (y^(100/g) between black and white), contrast (a gain around black) and brightness (an offset).
     static const double kk[3] = {255.0, 255.0 - 10.0 * 2.718281828459045, 180.0};
     const double wk = d->wknee > 0 ? d->wknee : kk[hl];
     for (int y = 0; y < 384; y++) {
-        double o = legacy ? (d->knee_kn && y > 160 ? 160.0 + 75.0 * tanh((y - 160) / 75.0) : (double)y)
-                          : y <= wk || wk >= 255 ? (double)y : wk + (255.0 - wk) * (1.0 - exp(-(y - wk) / (255.0 - wk)));
+        const double yw = uw == 100 ? (double)y : y * kw;
+        double o = legacy ? (d->knee_kn && yw > 160 ? 160.0 + 75.0 * tanh((yw - 160) / 75.0) : yw)
+                          : yw <= wk || wk >= 255 ? yw : wk + (255.0 - wk) * (1.0 - exp(-(yw - wk) / (255.0 - wk)));
         if (legacy && neutral_y) { d->knee[y] = (uint8_t)(o > 255 ? 255 : o + 0.5); continue; }   // (exactly 0.1.0's table)
-        if (ug) o = 255.0 * pow((o > 255 ? 255 : o) / 255.0, ge);
+        if (ug != 100) o = 255.0 * pow((o > 255 ? 255 : o) / 255.0, ge);
         o = o * con + ub;
         d->knee[y] = (uint8_t)(o < 0 ? 0 : o > 255 ? 255 : o + 0.5);
     }
@@ -163,7 +170,6 @@ static void pic_apply(ardsp_t *d) {
     // heights; black is blanking plus the setup (NTSC-M: 7.5 IRE, SMPTE 170M; NTSC-J and PAL: none), and the luma
     // between black and white is spread over 0..255 (full range, as the display plane is set up)
     const double wg = d->pal ? 7.0 / 3.0 : 2.5;
-    const double setup = p->setup < 0 ? (d->pal ? 0.0 : 7.5) : p->setup / 10.0;
     if (legacy) { d->black_ire = d->black_ire_legacy; d->setup_ire = d->black_ire_legacy; }
     else { d->black_g = setup / 100.0 * wg; d->span_g = wg - d->black_g; d->setup_ire = setup; }
     // colour
@@ -175,11 +181,19 @@ static void pic_apply(ardsp_t *d) {
         // (scaled like the luma when there is setup: SMPTE 170M scales the whole signal above it by 0.925, not the
         // burst); then Cb = (B - Y) / 1.772 and Cr = (R - Y) / 1.402 at 255 per 100 %, with U = 0.492111 (B - Y),
         // V = 0.877283 (R - Y). The burst is -U: hence the signs.
-        const double bp = d->pal ? 150.0 / 7.0 : 20.0, cg = bp * 255.0 / (100.0 - setup) * sat * con;
+        double cg = (d->pal ? 150.0 / 7.0 : 20.0) * 255.0 / (100.0 - setup) * sat * con;
+        if (uw != 100) cg *= kw;                                     // (the White level scales the colour with the luma)
         d->cg_u = (float)(-cg / (1.772 * 0.492111)); d->cg_v = (float)(-cg / (1.402 * 0.877283));
         // (PAL: phase errors cancel between the lines, they only cost a little saturation: no hue, no calibration)
         d->hue_user = d->pal ? 0.0 : (uh + d->burst_cal) * M_PI / 180;
     }
+    // Colour temperature and tint: offsets of Cb and Cr (levels, 255 per 100 %) added to every colour cell, as the
+    // decoder chips' Cb / Cr offset registers do (so dark areas take the tint too; colour OFF and the colour killer
+    // stay neutral). Directions from a white point shift in RGB: blue up and red down (cooler) is Cb : Cr =
+    // 0.67 : -0.58, green down (magenta) 0.33 : 0.42. Per-line constants.
+    d->off_u = 0.30f * (float)ut + 0.20f * (float)un; d->off_v = -0.26f * (float)ut + 0.25f * (float)un;
+    // the level table (docs/COLOUR.md): on by the setting, or for every picture with ARDSP_CLUT=1
+    d->clut_std = d->clut_env || p->levelfix != 0;
 }
 
 // The standard decode's colour reference for this line (a = line start, us = samples per microsecond). The burst is
@@ -351,8 +365,8 @@ ardsp_t *ardsp_new(double fs, ardsp_field_cb fcb, ardsp_line_cb lcb, void *user)
     d->burst_cal = getenv("ARDSP_BURSTCAL") ? atof(getenv("ARDSP_BURSTCAL")) : 0.0;
     d->wknee = getenv("ARDSP_WKNEE") ? atof(getenv("ARDSP_WKNEE")) : 0.0;     // (> 0: STANDARD's highlight knee point by hand, pic_apply)
     // the level table (tr_s / tg) in STANDARD: an expert switch, off - its shape was fitted against captures of one camera
-    d->clut_std = getenv("ARDSP_CLUT") && atoi(getenv("ARDSP_CLUT")) != 0;
-    d->pic.setup = -1; d->pic.contrast = 100; d->pic.saturation = 100; d->pic.highlights = 1;
+    d->clut_env = getenv("ARDSP_CLUT") && atoi(getenv("ARDSP_CLUT")) != 0;
+    d->pic.setup = -1; d->pic.contrast = 100; d->pic.saturation = 100; d->pic.highlights = 1; d->pic.gamma = 100; d->pic.white = 100;
     d->pic.mode = getenv("ARDSP_PICMODE") ? atoi(getenv("ARDSP_PICMODE")) : ARDSP_PIC_STANDARD;
     d->pic_req = d->pic; d->pic_pal = d->pal;
     pic_apply(d);
@@ -2033,11 +2047,12 @@ static __attribute__((noinline)) int trk_csm(const int16_t *restrict cu_, const 
 // the one a line earlier: chroma and data flags), the table entries for each cell's brightness; 2: per four cells the
 // plain loop's operations as the box's build has them: the two-line mean ((a + b) x 0.5), the products with the
 // reference as fused multiply-adds (ci kr - cr ki as -(cr ki - ci kr), its sign then taken into the gain), the level
-// table's rotation the same way (clut_c NULL: no table, no rotation), the coring on fv'^2 + fu'^2 (fused), +128.5,
+// table's rotation the same way (clut_c NULL: no table, no rotation), the coring on fv'^2 + fu'^2 (fused), + ou / ov
+// (128.5 + the Cb / Cr offsets; a cored cell gets their integer part),
 // truncation, 0 .. 255. ks[4]: the reference for each quarter of the line (LEGACY: the same four times). Writes cu_[],
 // cv_[] (-1000 = no data).
 static __attribute__((noinline)) void trk_chroma(const ardsp_smp_t *restrict rb, const int64_t base, uint32_t pos, const uint32_t step2, const int Lr,
-                                                const float ks[4][2], const float gu, const float gv, const float core2,
+                                                const float ks[4][2], const float gu, const float gv, const float core2, const float ou, const float ov,
                                                 const float *restrict clut_c, const float *restrict clut_s, const uint8_t *restrict px,
                                                 int16_t *restrict cu_, int16_t *restrict cv_) {
     enum { NC = ARDSP_COLS / 4 };
@@ -2061,8 +2076,9 @@ static __attribute__((noinline)) void trk_chroma(const ardsp_smp_t *restrict rb,
         F1[c] = p->ok ? ~0u : 0; F2[c] = q->ok ? ~0u : 0;
         if (table) { G[c] = clut_c[BQ[c]]; S[c] = clut_s[BQ[c]]; }
     }
-    const float32x4_t half = vdupq_n_f32(0.5f), vgu = vdupq_n_f32(gu), ngv = vdupq_n_f32(-gv), vc2 = vdupq_n_f32(core2), c1285 = vdupq_n_f32(128.5f);
-    const int32x4_t z = vdupq_n_s32(0), c255 = vdupq_n_s32(255), c128 = vdupq_n_s32(128), cnone = vdupq_n_s32(-1000);
+    const float32x4_t half = vdupq_n_f32(0.5f), vgu = vdupq_n_f32(gu), ngv = vdupq_n_f32(-gv), vc2 = vdupq_n_f32(core2);
+    const float32x4_t c1285u = vdupq_n_f32(ou), c1285v = vdupq_n_f32(ov);           // (128.5 + the Cb / Cr offsets)
+    const int32x4_t z = vdupq_n_s32(0), c255 = vdupq_n_s32(255), c128u = vdupq_n_s32((int)ou), c128v = vdupq_n_s32((int)ov), cnone = vdupq_n_s32(-1000);
     for (int c = 0; c < NC; c += 4) {
         const float32x4x2_t a = vld2q_f32(C + 2 * c), b = vld2q_f32(P + 2 * c);
         const uint32x4_t f2 = vld1q_u32(F2 + c);
@@ -2080,8 +2096,8 @@ static __attribute__((noinline)) void trk_chroma(const ardsp_smp_t *restrict rb,
         }
         float32x4_t sq = vmulq_f32(fv2, fv2); V3_KEEP(sq);
         const uint32x4_t on = vcgeq_f32(vfmaq_f32(sq, fu2, fu2), vc2);       // (else: no colour, 128)
-        const int32x4_t u = vbslq_s32(on, vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(fu2, c1285)), z), c255), c128);
-        const int32x4_t v = vbslq_s32(on, vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(fv2, c1285)), z), c255), c128);
+        const int32x4_t u = vbslq_s32(on, vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(fu2, c1285u)), z), c255), c128u);
+        const int32x4_t v = vbslq_s32(on, vminq_s32(vmaxq_s32(vcvtq_s32_f32(vaddq_f32(fv2, c1285v)), z), c255), c128v);
         vst1_s16(cu_ + c, vmovn_s32(vbslq_s32(vld1q_u32(F1 + c), u, cnone))); vst1_s16(cv_ + c, vmovn_s32(v));
     }
 }
@@ -2531,6 +2547,7 @@ static void emit_line_body(ardsp_t *d, int64_t a, int64_t b, int synced) {
             // against the receiver's clock - in four pieces, each quarter of the picture with its own reference turned
             // by dk from the next: within 0.4 degree at 300 Hz off. LEGACY: one reference for the line, its own loop.)
             float ks[4][2]; int xseg = 0, sgi = 0;
+            const float ou = 128.5f + d->off_u, ov = 128.5f + d->off_v;     // (+ the colour temperature and tint)
             for (int j = 0; j < 4; j++) {
                 const float t_ = dk * ((float)j - 1.5f), c_ = 1.0f - 0.5f * t_ * t_;        // (e^(j t), |t| < 0.04)
                 ks[j][0] = kr * c_ - ki * t_; ks[j][1] = ki * c_ + kr * t_;
@@ -2539,7 +2556,7 @@ static void emit_line_body(ardsp_t *d, int64_t a, int64_t b, int synced) {
             if (!pal_dec && (clut || !d->legacy)) {                         // (the two loops below, NTSC: STANDARD's, LEGACY's with the level table)
                 float kl[4][2];
                 for (int j = 0; j < 4; j++) { kl[j][0] = kr; kl[j][1] = ki; }
-                trk_chroma(d->rb, base, pos, step2, Lr, (const float (*)[2])(d->legacy ? kl : ks), gu, gv, core2,
+                trk_chroma(d->rb, base, pos, step2, Lr, (const float (*)[2])(d->legacy ? kl : ks), gu, gv, core2, ou, ov,
                            clut ? d->clut_c : NULL, clut ? d->clut_s : NULL, px, cu_, cv_);
             } else
 #endif
@@ -2552,7 +2569,7 @@ static void emit_line_body(ardsp_t *d, int64_t a, int64_t b, int synced) {
                 if (d->rb[r2].ok) { const float pr = d->rb[r2].cu, pi_ = d->rb[r2].cv; dr = 0.5f * (cr - pr); di = 0.5f * (ci - pi_); cr = 0.5f * (cr + pr); ci = 0.5f * (ci + pi_); }
                 float fu = gu * (cr * kr + ci * ki), fv = gv * (di * kr - dr * ki);
                 if (fu * fu + fv * fv < core2) fu = fv = 0;
-                int u = (int)(128.5f + fu), v = (int)(128.5f + fv);
+                int u = (int)(ou + fu), v = (int)(ov + fv);
                 u = u < 0 ? 0 : u > 255 ? 255 : u; v = v < 0 ? 0 : v > 255 ? 255 : v;
                 cu_[x >> 2] = (int16_t)u; cv_[x >> 2] = (int16_t)v;
             }
@@ -2570,7 +2587,7 @@ static void emit_line_body(ardsp_t *d, int64_t a, int64_t b, int synced) {
                     fu = gc * f0 - gs * fv; fv = gs * f0 + gc * fv;
                 }
                 if (fu * fu + fv * fv < core2) fu = fv = 0;
-                int u = (int)(128.5f + fu), v = (int)(128.5f + fv);
+                int u = (int)(ou + fu), v = (int)(ov + fv);
                 u = u < 0 ? 0 : u > 255 ? 255 : u; v = v < 0 ? 0 : v > 255 ? 255 : v;
                 cu_[x >> 2] = (int16_t)u; cv_[x >> 2] = (int16_t)v;
             }
@@ -2587,7 +2604,7 @@ static void emit_line_body(ardsp_t *d, int64_t a, int64_t b, int synced) {
                     fu = gc * f0 - gs * fv; fv = gs * f0 + gc * fv;
                 }
                 if (fu * fu + fv * fv < core2) fu = fv = 0;
-                int u = (int)(128.5f + fu), v = (int)(128.5f + fv);
+                int u = (int)(ou + fu), v = (int)(ov + fv);
                 u = u < 0 ? 0 : u > 255 ? 255 : u; v = v < 0 ? 0 : v > 255 ? 255 : v;
                 cu_[x >> 2] = (int16_t)u; cv_[x >> 2] = (int16_t)v;
             }
@@ -3152,9 +3169,14 @@ void ardsp_ring_fill_empty(ardsp_t *d, int64_t start, int n) {
 void ardsp_retune(ardsp_t *d) { d->retune_req = 1; }
 void ardsp_set_nosignal(ardsp_t *d, int mode) { d->nosig_mode = mode; }
 void ardsp_set_standard(ardsp_t *d, int mode) { d->std_req = mode == 1 || mode == 2 ? mode : 0; }
-// Picture settings that live in the decoder (the rest - brightness, contrast, saturation, hue - is done by the
-// display hardware). sharpness 0..3: gain of the luma filter at 2 MHz 0.70 / 0.78 / 0.85 / 1.0.
-void ardsp_set_sharpness(ardsp_t *d, int level) { static const double g[4] = {0.70, 0.78, 0.85, 1.0}; (void)d; v3_set_l5(g[level < 0 ? 0 : level > 3 ? 3 : level]); }
+// Sharpness: the gain at 2 MHz of the workers' five-tap luma filter (its taps only: the workers' code is the same at
+// every level; DC gain 1, a zero at the colour subcarrier): 0.70 / 0.78 / 0.85 (default) / 1.0 (flat), then peaking
+// 1.15 / 1.3 / 1.45 / 1.6 (a step's overshoot 18 / 23 / 27 / 32 %; it lifts the noise with the detail). The tracking
+// path (sync, levels) does not go through it.
+void ardsp_set_sharpness(ardsp_t *d, int level) {
+    static const double g[ARDSP_SHARP_LEVELS] = {0.70, 0.78, 0.85, 1.0, 1.15, 1.3, 1.45, 1.6};
+    (void)d; v3_set_l5(g[level < 0 ? 0 : level >= ARDSP_SHARP_LEVELS ? ARDSP_SHARP_LEVELS - 1 : level]);
+}
 void ardsp_set_noise_reduction(ardsp_t *d, int on) { d->tnr_on = on != 0; }
 void ardsp_set_colour(ardsp_t *d, int on) { d->colour = on != 0; }
 void ardsp_set_picture(ardsp_t *d, const ardsp_picture_t *p) {

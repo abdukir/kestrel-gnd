@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <cstdio>
 #include <cstring>
@@ -292,7 +293,9 @@ void Receiver::apply_picture() {
     p.contrast = opt(gnd::kOptContrast);
     p.saturation = opt(gnd::kOptSaturation);
     p.hue = opt(gnd::kOptHue);
-    p.gamma = opt(gnd::kOptGamma);
+    // Gamma -5 .. 5 is the exponent 2^(-g/10); the engine takes the gamma in
+    // hundredths (out = in^(100/gamma)): the same curve.
+    p.gamma = (int)std::lround(100.0 * std::pow(2.0, opt(gnd::kOptGamma) / 10.0));
     p.highlights = opt(gnd::kOptHighlights);
     aa_set_picture(&p);
 }

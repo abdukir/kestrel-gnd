@@ -98,8 +98,9 @@ void ardsp_set_nosignal(ardsp_t *d, int mode);
 // NTSC and PAL), 1 = NTSC only, 2 = PAL only. Takes effect at the next block; a lock on the other standard is dropped.
 // May be called from any thread.
 void ardsp_set_standard(ardsp_t *d, int mode);
-// Picture settings done in the decoder: sharpness 0 (soft) .. 3 (crisp; 2 = default), temporal noise reduction
-// on / off, colour on / off (off = black and white).
+// Picture settings done in the decoder: sharpness 0 (soft) .. 7 (strong peaking; 2 = default; ARDSP_SHARP_LEVELS),
+// temporal noise reduction on / off, colour on / off (off = black and white).
+#define ARDSP_SHARP_LEVELS 8
 void ardsp_set_sharpness(ardsp_t *d, int level);
 void ardsp_set_noise_reduction(ardsp_t *d, int on);
 void ardsp_set_colour(ardsp_t *d, int on);
@@ -107,14 +108,27 @@ void ardsp_set_colour(ardsp_t *d, int on);
 // menu has) decodes by the standard: black from the back porch plus the setup, white = 100 IRE (NTSC) / 700 mV (PAL)
 // from the sync height, colour against the line's own burst (phase locked to it, amplitude from it: ACC), the BT.601
 // full-range matrix. LEGACY is version 0.1.0's look, for comparing old recordings only (environment ARDSP_PICMODE=2).
-// The adjustments, neutral values in brackets: setup -1 = by the standard (NTSC 7.5 IRE, PAL 0), else tenths of IRE
-// (0, 75) [-1]; brightness -30..30 output levels added [0]; contrast 50..150 % gain around black, luma and colour [100];
-// saturation 0..200 % [100]; hue -30..30 degrees, NTSC [0]; gamma -5..5, the luma curve's exponent 2^(-gamma / 10) [0];
-// highlights 0 = clipped at 100 IRE, 1 = rolled off above it (100 IRE at 245, 120 IRE at 254), 2 = rolled off more
-// (100 IRE at 227) [1]. May be called from any thread; the tracker takes it over at its next line. Costs nothing per
-// pixel or line: the luma curve is a table, the colour gains and the hue per-line constants made when it changes.
+// The adjustments, neutral values in brackets (a 0 in gamma or white also counts as neutral):
+//   setup       -1 = by the standard (NTSC 7.5 IRE, PAL 0), else tenths of IRE -100 .. 200 [-1]
+//   brightness  -100 .. 100 output levels added [0]
+//   contrast    0 .. 300 %: gain around black, luma and colour [100]
+//   saturation  0 .. 400 % [100]
+//   hue         -180 .. 180 degrees, NTSC [0]
+//   gamma       30 .. 300: the gamma in hundredths, out = in^(100 / gamma) between black and white (> 100 lighter
+//               mid-tones) [100]
+//   highlights  0 = clipped at 100 IRE, 1 = rolled off above it (100 IRE at 245, 120 IRE at 254), 2 = rolled off more
+//               (100 IRE at 227) [1]
+//   white       50 .. 150: the signal level (IRE; PAL: % of 700 mV) that becomes white, luma and colour scaled with
+//               it; the highlights roll off above it [100]
+//   temp        -50 .. 50: colour temperature, an offset of Cb / Cr along the amber (-) .. blue (+) axis [0]
+//   tint        -50 .. 50: an offset of Cb / Cr along the green (-) .. magenta (+) axis [0]
+//   levelfix    1 = the level table: the colour's gain and turn against the instantaneous frequency (the receiver's
+//               LO notch, docs/COLOUR.md), as ARDSP_CLUT=1 [0]
+// May be called from any thread; the tracker takes it over at its next line. Costs nothing per pixel or line: the
+// luma curve is a table, the colour gains, the hue and the Cb / Cr offsets per-line constants made when it changes;
+// the level table is a per-cell table look-up the colour loop has anyway (one extra multiply pair per cell when on).
 enum { ARDSP_PIC_STANDARD = 0, ARDSP_PIC_LEGACY = 2 };
-typedef struct { int mode, setup, brightness, contrast, saturation, hue, gamma, highlights; } ardsp_picture_t;
+typedef struct { int mode, setup, brightness, contrast, saturation, hue, gamma, highlights, white, temp, tint, levelfix; } ardsp_picture_t;
 void ardsp_set_picture(ardsp_t *d, const ardsp_picture_t *p);
 // Colour diagnostics (the tracker's view of the burst): subcarrier against the receiver's clock (Hz; the camera's and
 // the radio's crystals), burst amplitude against half the sync height in the colour path (1.0 = a chain that is flat
