@@ -12,7 +12,9 @@
 //   brought up with its normal firmware. A radio that does not come up with
 //   the image: everything put back, the normal firmware again. A kestrel-gnd
 //   gone in ANALOG without leave(): the next one puts back the values from
-//   before (saved in the state directory), not the box as it was left.
+//   before (saved in the state directory), not the box as it was left, as it
+//   starts (the Receiver made), whether in HD (the radio reloaded with its
+//   normal firmware) or in ANALOG (the radio left for enter()).
 //   Leaving as kestrel-gnd stops: everything put back at once, the radio's
 //   reload not waited for.
 // - The Receiver starts in the receiver it was last set to, only when the
@@ -220,6 +222,54 @@ int main() {
         analog::SystemState empty;
         CHECK(analog::leave(empty, p).empty());
         CHECK(as_before());
+    }
+    // Gone in ANALOG, and the next kestrel-gnd starts: put back as it starts.
+    // In HD the radio is reloaded with its normal firmware too; in ANALOG it
+    // is left on the image for enter(), which then saves the box as it is.
+    {
+        const std::string file = d + "/start.yaml";
+        auto as_before = [&] {
+            return trimmed(p.fw_path).empty() && trimmed(p.cpufreq + "/policy0/scaling_governor") == "schedutil" &&
+                   trimmed(p.cpufreq + "/policy4/scaling_governor") == "ondemand" && aff("23") == "f" &&
+                   aff("45") == "f" && aff("46") == "f" && !exists(saved) &&
+                   !exists(p.state_dir + "/" + p.config_name);
+        };
+        auto gone_in_analog = [&] {
+            analog::SystemState gone;
+            CHECK(analog::enter(gone, 5725000, p).empty());
+            CHECK(exists(saved) && trimmed(p.fw_name) == p.image && aff("23") == "8" &&
+                  trimmed(p.cpufreq + "/policy0/scaling_governor") == "performance");
+            unlink(calls.c_str());
+        };
+        gone_in_analog();
+        {
+            put(file, "analog_receiver: false\n");
+            Settings s;
+            s.load(file);
+            analog::Receiver r(s, nullptr, false, p);      // HD
+            CHECK(!r.wants_analog());
+        }
+        CHECK(as_before());
+        CHECK(slurp(calls) == "fw= cfg= path=\n");
+        CHECK(trimmed(p.fw_name) == "normal.img");
+        gone_in_analog();
+        {
+            put(file, "analog_receiver: true\n");
+            Settings s;
+            s.load(file);
+            analog::Receiver r(s, nullptr, false, p);      // ANALOG
+            CHECK(r.wants_analog());
+        }
+        CHECK(as_before());
+        CHECK(!exists(calls) && trimmed(p.fw_name) == p.image);
+        analog::SystemState st;
+        CHECK(analog::enter(st, 5740000, p).empty());
+        CHECK(st.fwpath_saved && st.fwpath.empty() && exists(saved));
+        CHECK(analog::leave(st, p).empty());
+        CHECK(as_before() && trimmed(p.fw_name) == "normal.img");
+        unlink(calls.c_str());
+        CHECK(!analog::recover(true, p));                   // nothing saved: nothing done
+        CHECK(!exists(calls));
     }
     // Leaving as kestrel-gnd stops: the system put back at once, the radio's
     // reload (here 2 s) not waited for, but done.

@@ -158,6 +158,11 @@ Receiver::Receiver(Settings& settings, const hal::Scanout* scanout, bool lowest_
     // starts analog first when this is set). Without the analog radio image
     // the box is an HD receiver, whatever the setting says.
     want_ = st_.installed && settings_.get(setting::analog_receiver);
+    // A kestrel-gnd before this one gone in ANALOG (a crash, a kill -9): the
+    // box put back now, also when this one starts in HD; the radio left on
+    // the analog image only when this one starts in ANALOG (enter() reloads
+    // it anyway).
+    recover(!want_, paths_);
 }
 
 Receiver::~Receiver() {

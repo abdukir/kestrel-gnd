@@ -208,6 +208,25 @@ std::string enter(SystemState& st, int start_khz, const SystemPaths& p) {
     return std::string();
 }
 
+bool recover(bool reload_radio, const SystemPaths& p) {
+    if (!exists(saved_path(p))) return false;
+    SystemState st;
+    load_state(st, p);
+    fprintf(stderr, "analog: %s is there - the last kestrel-gnd stopped in ANALOG without putting the system back; "
+                    "put back now\n", saved_path(p).c_str());
+    restore_cpu(st);
+    restore_fwpath(st, p);
+    unlink((p.state_dir + "/" + p.config_name).c_str());
+    unlink(saved_path(p).c_str());
+    if (reload_radio && trim(read_file(p.fw_name)) == p.image) {
+        const std::string cmd = p.bringup + " < /dev/null > " + p.radio_log + " 2>&1";
+        if (run_shell(cmd.c_str()) != 0)
+            fprintf(stderr, "analog: the radio did not come back with its normal firmware (see %s)\n",
+                    p.radio_log.c_str());
+    }
+    return true;
+}
+
 std::string leave(SystemState& st, const SystemPaths& p, bool wait_for_radio) {
     if (!st.fwpath_saved) load_state(st, p);   // (a session of a kestrel-gnd before this one)
     restore_cpu(st);

@@ -8,9 +8,10 @@
 // Everything is saved before it is changed and restored by leave(), also after
 // a failed enter(). Saved in memory and in state_dir (on /run): a kestrel-gnd
 // that stops in ANALOG without leave() (a crash, a kill) leaves the file, and
-// the next enter() puts back what it holds instead of taking the box as that
-// one left it (performance governors, the interrupts moved, the firmware
-// loader pointed at state_dir) for the values to put back.
+// the next one puts back what it holds as it starts (recover()), in HD as in
+// ANALOG, instead of taking the box as that one left it (performance
+// governors, the interrupts moved, the firmware loader pointed at state_dir)
+// for the values to put back.
 #include <string>
 #include <vector>
 
@@ -54,6 +55,12 @@ std::string make_radio_config(const std::string& src, const std::string& dst, in
 // first), the governors at performance, the interrupts moved. "" = done, else
 // why not (and everything is back as it was, the radio included).
 std::string enter(SystemState& st, int start_khz, const SystemPaths& p = SystemPaths());
+// At kestrel-gnd's start: if a kestrel-gnd before it stopped in ANALOG without
+// leave(), its saved values put back (interrupts, governors, the firmware
+// path), its files in state_dir removed, and - with reload_radio, when the
+// radio is still on the analog image - the radio reloaded with its normal
+// firmware (waited for). true = there was such a session.
+bool recover(bool reload_radio, const SystemPaths& p = SystemPaths());
 // Back: interrupts, governors and the firmware path as they were (those saved
 // in state_dir by an earlier kestrel-gnd if st has none), the saved file
 // removed, the radio reloaded with its normal firmware. "" = done.
