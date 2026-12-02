@@ -42,12 +42,14 @@ int ardsp_frame_knots(ardsp_t *d, ardsp_tb_t *tb, const uint16_t *s, int n, cons
                       const int *kidx, int nk, float *vt, float *vv, uint8_t *ok, int cap);
 
 // Stage 1 for stream v3 ('AAS3', mcycle stamps): nl lines of 16 u16 (stamp + 15 samples), 32-bit end stamp.
-typedef struct { int have; uint64_t hi; uint32_t raw_last; double t_next; int mode, ant; } ardsp_tb3_t;   // mode: the frame's stream mode (header byte 24), set by the caller
+typedef struct { int have; uint64_t hi; uint32_t raw_last; double t_next; int mode, ant, perline, plmask; } ardsp_tb3_t;   // mode: the frame's stream mode (header byte 24), set by the caller; ant: its receive chain (header byte 26 bit 0); perline: header byte 26 bit 1, the radio switches the chain in the line pauses; plmask: then 0x100 | header byte 40
+// (bit k: the chain after the frame's line pause k + 1; the pauses are where the stamps jump); without 0x100 (recordings
+// of the first per-line image, cbc47579) each stream line's chain is bit 0 of its stamp
 // One demodulated grid sample: tracking and video value (MHz, sync tip highest), complex chroma, validity.
 typedef struct { float vt, vv, cu, cv, ps; uint16_t pc, ok; } ardsp_smp_t;
 int ardsp_frame_v3(ardsp_t *d, ardsp_tb3_t *tb, const uint16_t *lines, int nl, uint32_t endstamp, ardsp_smp_t *out, int cap);
 // The same in two parts, for several demod threads: plan() in frame order (cheap), work() anywhere.
-typedef struct { int nl, m_pre, m_main, dI, dQ, vsmooth, chroma, lev_ok; uint32_t kn; float gk[8], f_lo, f_hi; int32_t a2thr, a2rec; int dbg_m, fill, qa, qb, edgedir; float g; int nsz; float zlo[2], zhi[2], ylo[3], yhi[3], zt0[16], zt1[16]; int32_t Ct, over, bright; float tr0, fstep; int64_t t0; int64_t nxt[256]; int osdfix; float osd_b20, osd_w30; uint32_t *wl; float wt[4]; } ardsp_v3plan_t;   // wl, wt: the white-extent statistic (frame_v3.inc)
+typedef struct { int nl, m_pre, m_main, dI, dQ, vsmooth, chroma, lev_ok; uint32_t kn; float gk[8], f_lo, f_hi; int32_t a2thr, a2rec; int dbg_m, fill, qa, qb, edgedir; float g; int nsz; float zlo[2], zhi[2], ylo[3], yhi[3], zt0[16], zt1[16]; int32_t Ct, over, bright; float tr0, fstep; int64_t t0; int64_t nxt[256]; int osdfix; float osd_b20, osd_w30; uint32_t *wl; float wt[4]; int lowcn; float amp2; int perline, dIc[2], dQc[2], hold, cr, l5x; uint8_t chl[256]; int rc; } ardsp_v3plan_t;   // (lowcn .. l5x: reception options, frame_v3.inc; rc: the frame's read period in cycles, 46 or chain B's)   // wl, wt: the white-extent statistic (frame_v3.inc)
 typedef struct ardsp_v3scratch ardsp_v3scratch_t;
 ardsp_v3scratch_t *ardsp_v3_scratch_new(void);
 int ardsp_v3_plan(ardsp_t *d, ardsp_tb3_t *tb, const uint16_t *lines, int nl, uint32_t endstamp, ardsp_v3plan_t *pl, int cap);
@@ -78,6 +80,8 @@ typedef struct {
     double burst_mhz;                         // colour burst amplitude seen (0 = none)
     double cn_db;                             // carrier-to-noise estimate from the envelope ripple (dB)
     double amp, clip_pct;                     // mean I/Q amplitude (0..180) and % of clipped samples
+    int weak_active;                          // the weak-signal assist is acting now (C/N below its threshold)
+    uint64_t held_frames;                     // stream frames held by the fade hold so far
 } ardsp_stats_t;
 void ardsp_stats(const ardsp_t *d, ardsp_stats_t *st);
 // Sweep mode: number of receiver-off holes seen so far (one per restart of the radio's measurement step); for the
@@ -104,6 +108,12 @@ void ardsp_set_standard(ardsp_t *d, int mode);
 void ardsp_set_sharpness(ardsp_t *d, int level);
 void ardsp_set_noise_reduction(ardsp_t *d, int on);
 void ardsp_set_colour(ardsp_t *d, int on);
+// Reception options (research/reception). Weak-signal assist: 0 = off, 1 = automatic (below about 16 dB of estimated
+// C/N, ARDSP_RXCN: a softer luma filter, a stronger noise filter over time, the repair of alias "clicks"; nothing changes
+// above it). Fade hold: 0 = off, else the longest time (ms) a fade (carrier more than ARDSP_HOLD_DB, 10, dB below its
+// running level) or a lost lock keeps the last picture on screen instead of noise / snow.
+void ardsp_set_weak_assist(ardsp_t *d, int mode);
+void ardsp_set_fade_hold(ardsp_t *d, int ms);
 // The picture: how luma and colour are made from the composite signal (docs/COLOUR.md). STANDARD (the only mode the
 // menu has) decodes by the standard: black from the back porch plus the setup, white = 100 IRE (NTSC) / 700 mV (PAL)
 // from the sync height, colour against the line's own burst (phase locked to it, amplitude from it: ACC), the BT.601

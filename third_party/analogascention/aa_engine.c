@@ -25,6 +25,7 @@
 #include "arlink_uapi.h"
 #include "ardsp.h"
 #include "aa_latdbg.h"
+#include "aa_rxlog.h"
 
 #define QN 18                      // blocks that may wait (QN x BLK = ARDSP_RING_AHEAD): rides out ~10 ms hiccups
 #define BLK 8192                   // grid samples per block (a frame gives ~4600, plus up to ~2000 for a long gap before it)
@@ -45,6 +46,9 @@ static ardsp_t *dsp;                               // the demodulator of the run
 static int sfd = -1;                               // the sample socket's file (attached by aa_start, closed by aa_stop)
 static uint64_t r_frames, r_lost, r_dropped, r_bytes, r_filled, r_gaps, r_gap_us, r_antb;
 static volatile int last_ant;
+static uint64_t r_lines, r_linesb;                  // stream lines and those from chain B (per-line diversity counts lines)
+static void aa_eng_field(void *u, const uint8_t *luma, int lines, int pal, double line_us, int parity, uint64_t no);
+
 static volatile int fw_level;                      // the radio image's feature level, from the stream frames (byte 27)
 static aa_config_t cfg; static aa_sink_t sink;
 static int debug_hooks;                            // AA_DEBUG_HOOKS=1: the /tmp files below are looked for (aa_engine.h)
@@ -139,7 +143,15 @@ static double diag_t0, diag_t1;
 // stream mode | burst index << 8 | receive chain << 16, header word 7
 static void rec_header(uint32_t hdr[8], const uint8_t *p, uint32_t seq, uint32_t nl) {
     hdr[0] = 0x33524141u; hdr[1] = seq; hdr[2] = nl; hdr[3] = le32(p + 12); hdr[4] = le32(p + 16); hdr[5] = le32(p + 20);
-    hdr[6] = p[24] | (uint32_t)p[25] << 8 | (uint32_t)p[26] << 16; hdr[7] = le32(p + 28);
+    const int plm_ = (p[26] & 2) ? 4 | p[40] << 8 : 0;   // (per-line diversity's chains, byte 40: flag bit 18 and byte 3 of word 6)
+    hdr[6] = p[24] | (uint32_t)p[25] << 8 | (uint32_t)(p[26] | (plm_ & 4)) << 16 | (uint32_t)(plm_ >> 8) << 24; hdr[7] = le32(p + 28);
+    // Word 7 carries the radio's antenna probe (since 0.1.0-beta4; AA_REC_PROBE=0: the frame's entry delay as before):
+    // chain A's sum in the low half and chain B's in the high half, |I| + |Q| of 4 reads of each (per-line diversity: 2
+    // reads, doubled) taken in a line pause of the frame before; stream header bytes 36..39. For the fades and the
+    // diversity decision offline (tools/probe_stats.py).
+    static int probe = -1;
+    if (probe < 0) probe = !getenv("AA_REC_PROBE") || atoi(getenv("AA_REC_PROBE")) != 0;
+    if (probe) hdr[7] = le32(p + 36);
 }
 static void diag_frame(const uint8_t *p, uint32_t seq, uint32_t nl) {
     pthread_mutex_lock(&diag_m);
@@ -193,7 +205,14 @@ static void *reader(void *arg) {
         block_t *b = &q[hs % QN];
         memcpy(b->ln, p + 46, 32 * (size_t)nl);
         tb3.mode = p[24]; tb3.ant = p[26] & 1;                       // (the receive chain this frame is from: modes 23, 25, 27)
+        tb3.perline = (p[26] >> 1) & 1;                              // (per-line diversity: the chain after each line pause, byte 40)
+        tb3.plmask = (p[26] & 2) ? 0x100 | p[40] : 0;               // (per line: byte 40 bit k = the chain after line pause k + 1)
         r_antb += p[26] & 1; last_ant = p[26] & 1;
+        {
+            uint32_t nb = 0;
+            if (!tb3.perline) { nb = (p[26] & 1) ? nl : 0; r_lines += nl; r_linesb += nb; }   // (per line: counted after the plan)
+        }
+        rxl_frame(p);                                                 // (reception log: the antenna probe)
         if (fw_level != p[27]) fw_level = p[27];                    // (0 from images without a feature level)
         {   // gaps between stream frames (the radio's USB queue was full, or a request was being served)
             const uint32_t g = le32(p + 16) - prev_end;
@@ -202,6 +221,10 @@ static void *reader(void *arg) {
         }
         ardsp_v3plan_t pl;
         const int bn = ardsp_v3_plan(dsp, &tb3, b->ln, (int)nl, le32(p + 12), &pl, BLK);
+        if (tb3.perline) {                                             // (per-line diversity: lines from B, the chain now)
+            uint32_t nb = 0; for (uint32_t L = 0; L < nl; L++) nb += pl.chl[L];
+            r_lines += nl; r_linesb += nb; last_ant = pl.chl[nl - 1];
+        }
         for (int left = pl.fill; left > 0 && running; ) {               // empty blocks for a hole in the stream
             if (hs - __atomic_load_n(&tail_seq, __ATOMIC_ACQUIRE) >= QN - 1) { usleep(200); continue; }
             block_t *g = &q[hs % QN];
@@ -397,7 +420,7 @@ static void *agc(void *arg) {
 // chain B), for an image whose frames say it understands that (feature level >= 1 in header byte 27; an older
 // image ignores those bits anyway). A change goes out within 0.2 s and leaves the stream running: no restart, no
 // reply.
-static volatile int lsync_sent, ant_want;
+static volatile int lsync_sent, ant_want, div_want, weak_want, hold_want;
 static void *lsyncctl(void *arg) {
     (void)arg; pin(3);
     const double at_us = getenv("AA_LSYNC_AT") ? atof(getenv("AA_LSYNC_AT")) : 2.2, lead_us = getenv("AA_LSYNC_LEAD") ? atof(getenv("AA_LSYNC_LEAD")) : 1.05;
@@ -406,7 +429,7 @@ static void *lsyncctl(void *arg) {
     uint32_t prev[8] = {0, 0, 0, 0, 0xffffffffu, 0, 0, 0xffffu};   // the last message (before the first: values the radio ignores)
     while (running) {
         usleep(200000);
-        const uint32_t ant = fw_level >= 1 ? (uint32_t)ant_want & 3u : 0u;
+        const uint32_t ant = (fw_level >= 1 ? (uint32_t)ant_want & 3u : 0u) | (fw_level >= 2 ? ((uint32_t)div_want & 3u) << 2 : 0u);
         double t, per; int fl, pal; const int n = ardsp_line_timing(dsp, &t, &per, &fl, &pal);
         if (!n || n == last || per < 20000 || per > 32000) {
             if (ant != ant_sent) {
@@ -418,7 +441,7 @@ static void *lsyncctl(void *arg) {
                 uint32_t w[8]; memcpy(w, prev, sizeof w);
                 w[0] = w[1] = w[2] = w[3] = 0;
                 if (now_s() - t_prev > 4.0) w[5] = w[6] = 0;
-                w[7] = (w[7] & 0x00ffffffu) | ant << 24;
+                w[7] = (w[7] & 0x00ffffffu) | ant << 24;   // (bits 24..25 the chain, 26..27 the diversity scheme)
                 pthread_mutex_lock(&req_mu); arlink_post(0x0c5a004b, w, 32); pthread_mutex_unlock(&req_mu);
                 ant_sent = ant; lsync_sent++;
             }
@@ -460,19 +483,42 @@ static void *sweepctl(void *arg) {
     const double target = getenv("AA_HOLELINE") ? atof(getenv("AA_HOLELINE")) : 14.5, half = getenv("AA_HOLEHALF") ? atof(getenv("AA_HOLEHALF")) : 2.5, hard = half + 1.0;
     int last = 0, pal_cur = -1, n = 0; double fl0 = 0, pos0 = 0; uint32_t cur = sweep_dur; sweep_cur = (int)cur;
     float flp = -1e9f; double dstar = 0; int dstar_n = 0;
+    // Two guards (box, 2026-12-02: after minutes of weak signal and lock losses the hole stayed 20 lines into the
+    // picture for good, the length pinned near the nominal while "walking back"; or, with the hole no longer seen, it
+    // rolled through the picture at the last walking speed, 1.3 lines a field). The no-drift length can only be the
+    // nominal one within the two clocks' tolerance (AA_HOLETOL counts, default 16 = 10 us a field, 600 ppm): a window
+    // whose drift says otherwise measured something else (fades taken for the hole, the vertical lock following it) and
+    // is not used. And when no hole has been seen for a second (on a weak signal the hole's samples are no weaker than
+    // the noise, so it is not found), the length goes back to the no-drift one: the hole stands still wherever it is
+    // instead of walking on; once it is seen again it is walked to its place as usual.
+    const double tol = getenv("AA_HOLETOL") ? atof(getenv("AA_HOLETOL")) : 16.0;
+    double t_seen = now_s();
     while (running) {
         usleep(4000);
+        if (pal_cur >= 0 && now_s() - t_seen > 1.0) {               // blind for a second: stand still
+            const double nom = ((pal_cur ? 20000.0 : 16683.33) - ovh) / tick;
+            const uint32_t nd = (uint32_t)lrint(dstar != 0 ? dstar : nom);
+            if (nd != cur) {
+                const uint32_t t[3] = {0x980, nd, 0xffff};
+                if (!poke(2, 1, t, NULL)) {
+                    if (getenv("AA_HOLEDBG")) fprintf(stderr, "sweep: no hole seen for 1 s at %u: no drift at %.2f -> %u" NLC, cur, dstar, nd);
+                    cur = nd; sweep_cur = (int)cur; sweep_pokes++;
+                }
+            }
+            n = 0; flp = -1e9f; t_seen = now_s();                    // (looked at again a second later)
+        }
         float fl; int valid, pal; double pos; int c = ardsp_hole(dsp, &fl, &valid, &pal, &pos);
         if (c == last) continue;
         last = c; sweep_holes = c;
         const double field_us = pal ? 20000.0 : 16683.33, flines = pal ? 312.5 : 262.5, lpt = pal ? lpt_p : lpt_n;
         if (pal != pal_cur) {                                       // standard known or changed: the nominal length
-            pal_cur = pal; n = 0;
+            pal_cur = pal; n = 0; dstar = 0; dstar_n = 0;           // (the other standard's no-drift length is no use)
             const uint32_t nd = (uint32_t)lrint((field_us - ovh) / tick);
             if (nd != cur) { const uint32_t t[3] = {0x980, nd, 0xffff}; if (!poke(2, 1, t, NULL)) { cur = nd; sweep_cur = (int)cur; sweep_pokes++; } }
             continue;
         }
         if (!valid) { n = 0; flp = -1e9f; continue; }
+        t_seen = now_s();
         // (successive fields are 262 and 263 lines long, the holes 262.5 lines apart: the place alternates by half a
         // line. The mean of two successive holes is used.)
         { const float f1 = fl; if (fabsf(fl - flp) > 2.0f) { flp = f1; continue; } fl = 0.5f * (fl + flp); flp = f1; }
@@ -487,8 +533,13 @@ static void *sweepctl(void *arg) {
         // (the place of one hole is known to ~0.1 line; 150 fields give the drift to a tenth of a count).
         double dfl = fl - fl0; if (dfl > flines / 2) dfl -= flines; if (dfl < -flines / 2) dfl += flines;
         const double v = dfl / fields;
-        if (dstar == 0) dstar = (field_us - ovh) / tick;
-        if (fields >= 150 && fabs(v) < 0.2) { const double m = (double)cur - v * lpt; dstar = dstar_n++ ? 0.5 * (dstar + m) : m; }
+        const double nom = (field_us - ovh) / tick;
+        if (dstar == 0 || fabs(dstar - nom) > tol) dstar = nom;
+        if (fields >= 150 && fabs(v) < 0.2) {
+            const double m = (double)cur - v * lpt;
+            if (fabs(m - nom) <= tol) dstar = dstar_n++ ? 0.5 * (dstar + m) : m;
+            else if (getenv("AA_HOLEDBG")) fprintf(stderr, "sweep: window says no drift at %.2f, %.1f counts from the nominal: not used" NLC, m, m - nom);
+        }
         double want;
         if (fabs(err) > 4.5) {                                                       // far away: walk there, up to 1.5 lines per field
             double vd = -err / 20.0; if (vd > 1.5) vd = 1.5; if (vd < -1.5) vd = -1.5;
@@ -674,7 +725,7 @@ static void *tracker(void *arg) {
     const unsigned nap_us = getenv("AA_NAP") ? (unsigned)atoi(getenv("AA_NAP")) : 600;
     double t0 = now_s(), tl = t0, tk = t0; int was_pic = 0;
     ardsp_stats_t prev = {0};
-    uint64_t pv_frames = 0, pv_antb = 0;           // (chain B's share since the last status line)
+    uint64_t pv_lines = 0, pv_linesb = 0;          // (chain B's share of the stream lines since the last status line)
     while (running) {
         uint64_t t = tail_seq; block_t *bk = &q[t % QN];
         // (nothing ready: a longer nap, so that a block or two are waiting afterwards. Short naps cost: at 200 us
@@ -716,8 +767,8 @@ static void *tracker(void *arg) {
                     (unsigned long long)r_dropped, depth,
                     st.lines > prev.lines ? 100.0 * (st.hsyncs - prev.hsyncs) / (double)(st.lines - prev.lines) : 0,
                     (st.fields - prev.fields) / dt, st.last_field_lines, st.line_us, st.sync_mhz, st.gap_mhz, st.wrap_mhz,
-                    st.lev_ok, (unsigned long long)st.hlost, (unsigned long long)st.vresync, (unsigned long long)st.vshift, st.amp, st.clip_pct, cur_gain, st.cn_db, st.burst_mhz, ci_.sc_hz, ci_.chroma_gain, sweep_holes, sweep_err, sweep_pokes, sweep_cur, (unsigned long long)r_gaps, (unsigned long long)r_gap_us, r_frames > pv_frames ? 100.0 * (double)(r_antb - pv_antb) / (double)(r_frames - pv_frames) : 0.0, lsync_sent);
-            prev = st; tl = now; pv_frames = r_frames; pv_antb = r_antb;
+                    st.lev_ok, (unsigned long long)st.hlost, (unsigned long long)st.vresync, (unsigned long long)st.vshift, st.amp, st.clip_pct, cur_gain, st.cn_db, st.burst_mhz, ci_.sc_hz, ci_.chroma_gain, sweep_holes, sweep_err, sweep_pokes, sweep_cur, (unsigned long long)r_gaps, (unsigned long long)r_gap_us, r_lines > pv_lines ? 100.0 * (double)(r_linesb - pv_linesb) / (double)(r_lines - pv_lines) : 0.0, lsync_sent);
+            prev = st; tl = now; pv_lines = r_lines; pv_linesb = r_linesb;
         }
     }
     return NULL;
@@ -738,7 +789,7 @@ static void start_fresh(void) {
     memset(q, 0, sizeof q);                        // no block of the last run is planned, demodulated or consumed again
     head_seq = job_seq = tail_seq = 0;             // (the new demodulator's ring starts at 0 too)
     job_waiters = 0; trk_waiting = 0;              // (AA_WAKE; futex words may keep their values)
-    r_frames = r_lost = r_dropped = r_bytes = r_filled = r_gaps = r_gap_us = r_antb = 0;
+    r_frames = r_lost = r_dropped = r_bytes = r_filled = r_gaps = r_gap_us = r_antb = 0; r_lines = r_linesb = 0;
     last_ant = 0; fw_level = 0;                    // (the radio image may have been loaded again meanwhile)
     cur_gain = -1; agc_hint = AGC_HINT0;
     sweep_ok = 0; sweep_err = 0; sweep_pokes = sweep_holes = sweep_cur = 0;
@@ -801,8 +852,11 @@ int aa_start(const aa_config_t *c, const aa_sink_t *s) {
         fprintf(stderr, "aa: sweep-step frame program (0x%x ticks) -> %d%s\n", sweep_dur, r, r ? " (old firmware? using the broadcast receive)" : "");
     }
     if (sweep_ok && !getenv("ARDSP_SWEEP")) { setenv("ARDSP_SWEEP", "1", 0); set_env_sweep = 1; }   // colour table of that receive path
-    dsp = ardsp_new(FS_OUT, (ardsp_field_cb)sink.field, (ardsp_line_cb)sink.line, sink.user);
+    dsp = ardsp_new(FS_OUT, aa_eng_field, (ardsp_line_cb)sink.line, sink.user);
     if (!dsp) return start_failed();
+    if (weak_want) ardsp_set_weak_assist(dsp, 1);                    // (reception options set before the start: kept)
+    if (hold_want) ardsp_set_fade_hold(dsp, hold_want);
+    if (getenv("AA_DIVERSITY")) div_want = atoi(getenv("AA_DIVERSITY"));   // (test switch: 0 / 1 / 2, as aa_set_diversity)
     if (stream(1)) { fprintf(stderr, "aa: stream start failed\n"); return start_failed(); }
     streaming = 1;
     if (start_thread(&th_reader, &have_reader, reader, NULL)) return start_failed();
@@ -840,7 +894,7 @@ int  aa_running(void) { return running; }
 int  aa_debug_hooks(void) { return debug_hooks; }
 void aa_request_stop(void) { running = 0; }
 
-int  aa_tune(int khz) { return rx_tune(khz); }
+int  aa_tune(int khz) { rxl_options_changed(); return rx_tune(khz); }
 int  aa_tuned_khz(void) { return cur_khz; }
 void aa_set_lo_offset(int khz) { if (khz != lo_off_khz) { lo_off_khz = khz; rx_tune(cur_khz); } }
 void aa_set_gain(int gain) { fixed_gain = gain; if (scan.active) scan.old_gain = gain; }
@@ -861,19 +915,54 @@ void aa_colour_info(aa_colour_info_t *ci) {
 }
 void aa_set_no_signal(int mode) { if (dsp) ardsp_set_nosignal(dsp, mode); }
 void aa_set_standard(int mode) { if (dsp) ardsp_set_standard(dsp, mode); }
-void aa_set_antenna(int mode) { ant_want = mode >= 0 && mode <= 2 ? mode : 0; }
+void aa_set_antenna(int mode) { ant_want = mode >= 0 && mode <= 2 ? mode : 0; rxl_options_changed(); }
+void aa_set_diversity(int scheme) { div_want = scheme >= 0 && scheme <= 2 ? scheme : 0; rxl_options_changed(); }
+int  aa_can_diversity_scheme(void) { return fw_level >= 2 && have_lsync_th; }
+void aa_set_weak_assist(int mode) { weak_want = mode != 0; if (dsp) ardsp_set_weak_assist(dsp, weak_want); rxl_options_changed(); }
+void aa_set_fade_hold(int ms) { hold_want = ms; if (dsp) ardsp_set_fade_hold(dsp, ms); rxl_options_changed(); }
 int  aa_can_force_antenna(void) { return fw_level >= 1 && have_lsync_th; }
 const uint8_t *aa_field_chroma(void) { return dsp ? ardsp_field_chroma(dsp) : NULL; }
 void aa_pin(int core) { pin(core); }
 void aa_rt_prio(int prio) { rt_prio(prio); }
 
 static void dsp_stats(ardsp_stats_t *st) { if (dsp) ardsp_stats(dsp, st); else memset(st, 0, sizeof *st); }   // (zeros while stopped)
+// ---- reception log (aa_rxlog.c) ----------------------------------------------------------------------------
+#ifdef AA_VERSION
+#define AA_VER_ AA_VERSION
+#else
+#define AA_VER_ "?"
+#endif
+static volatile uint64_t rxlog_disp_drop, rxlog_disp_rep;
+static void aa_eng_field(void *u, const uint8_t *luma, int lines, int pal, double line_us, int parity, uint64_t no) {
+    if (rxl_active()) {
+        ardsp_stats_t st; ardsp_stats(dsp, &st);
+        aa_rxlog_snap_t s_ = {.field = no, .frames = r_frames, .lost = r_lost, .dropped = r_dropped, .lines = r_lines, .linesb = r_linesb,
+                              .held = st.held_frames, .hs_lines = st.lines, .hs_sync = st.hsyncs, .coasted = st.coasted, .hlost = st.hlost,
+                              .disp_drop = rxlog_disp_drop, .disp_rep = rxlog_disp_rep, .locked = st.solid && st.lev_ok, .pal = pal,
+                              .gain = cur_gain, .weak = st.weak_active, .cn_db = (float)st.cn_db, .amp = (float)st.amp};
+        rxl_field(&s_);
+    }
+    if (sink.field) sink.field(u, luma, lines, pal, line_us, parity, no);
+}
+static char rxlog_note[256];
+static void rxlog_opts(char *b, size_t n) {
+    snprintf(b, n, "diversity %s, antenna %s, weak signal assist %s, fade hold %d ms, bandwidth code %d, radio image level %d, tuned %d kHz, LO %+d kHz, gain %s%s%s",
+             div_want == 2 ? "PER LINE" : div_want == 1 ? "LAST-LINE PROBE" : "FRAME", ant_want == 1 ? "A" : ant_want == 2 ? "B" : "AUTO",
+             weak_want ? "AUTO" : "OFF", hold_want, cfg.bwcode, fw_level, cur_khz, lo_off_khz, fixed_gain < 0 ? "auto" : "fixed",
+             rxlog_note[0] ? ", " : "", rxlog_note);
+}
+int  aa_rxlog_start(const char *path, const char *note) { snprintf(rxlog_note, sizeof rxlog_note, "%s", note ? note : ""); return rxl_start(path, NULL, AA_VER_, rxlog_opts); }
+void aa_rxlog_stop(void) { rxl_stop(); }
+int  aa_rxlog_active(void) { return rxl_active(); }
+void aa_rxlog_display(uint64_t dropped, uint64_t repeated) { rxlog_disp_drop = dropped; rxlog_disp_rep = repeated; }
+
 void aa_get_status(aa_status_t *o) {
     ardsp_stats_t st; dsp_stats(&st);
     memset(o, 0, sizeof *o);
     o->locked = st.solid && st.lev_ok; o->pal = st.pal; o->antenna = last_ant; o->cn_db = st.cn_db;
     o->amplitude = st.amp; o->clip_pct = st.clip_pct; o->gain = cur_gain;
     o->frames = r_frames; o->frames_lost = r_lost; o->blocks_dropped = r_dropped; o->lock_losses = st.hlost; o->fields = st.fields;
+    o->weak_active = st.weak_active; o->held_frames = st.held_frames; o->lines_b_pct = r_lines ? 100.0 * (double)r_linesb / (double)r_lines : 0;
 }
 
 // ---- diagnostic capture (see the reader) ----------------------------------------------------------------------
@@ -920,9 +1009,9 @@ int aa_diag_info(char *b, size_t n) {
     DI("radio: stream mode %d, image feature level %d, sweep receive %d (step %d ticks, holes %d, last at field line %.2f valid %d), workers %d\n",
        stream_mode, fw_level, sweep_ok, sweep_cur, holes, hfl, hval, n_workers);
     DI("tuning: %d kHz, LO offset %d kHz\n", cur_khz, lo_off_khz);
-    DI("level: gain %d (fixed %d), amplitude %.1f, clip %.2f %%, C/N %.1f dB, last chain %s, chain B share %.1f %% of %llu frames, antenna mode %d\n",
-       cur_gain, fixed_gain, st.amp, st.clip_pct, st.cn_db, last_ant ? "B" : "A", r_frames ? 100.0 * (double)r_antb / (double)r_frames : 0.0,
-       (unsigned long long)r_frames, ant_want);
+    DI("level: gain %d (fixed %d), amplitude %.1f, clip %.2f %%, C/N %.1f dB, last chain %s, chain B share %.1f %% of %llu stream lines (frames starting on B %.1f %% of %llu), antenna mode %d\n",
+       cur_gain, fixed_gain, st.amp, st.clip_pct, st.cn_db, last_ant ? "B" : "A", r_lines ? 100.0 * (double)r_linesb / (double)r_lines : 0.0,
+       (unsigned long long)r_lines, r_frames ? 100.0 * (double)r_antb / (double)r_frames : 0.0, (unsigned long long)r_frames, ant_want);
     DI("lock: locked %d, solid %d, levels found %d, standard %s, line %.4f us, last field %d lines, hsync %.2f %% of %llu lines, coasted %llu, broad %llu\n",
        st.locked, st.solid, st.lev_ok, st.pal ? "PAL" : "NTSC", st.line_us, st.last_field_lines, st.lines ? 100.0 * (double)st.hsyncs / (double)st.lines : 0.0,
        (unsigned long long)st.lines, (unsigned long long)st.coasted, (unsigned long long)st.broad);
@@ -933,6 +1022,9 @@ int aa_diag_info(char *b, size_t n) {
     DI("line timing (for the radio): counter %d, period %.3f cycles (%.4f us), field line %d, %s\n", ltn, lper, lper / 400.0, lfl, lpal ? "PAL" : "NTSC");
     DI("lsync: thread %d, sent %d, pause at %.2f us after the sync edge, lattice %d cycles offset %d, %d video lines per frame\n",
        have_lsync_th, lsync_sent, at_us, lat, latoff, nlines);
+    { ardsp_stats_t st2; ardsp_stats(dsp, &st2);
+      DI("reception tests: diversity %d (radio can: %d), weak signal assist %d (acting %d), fade hold %d ms (%llu frames held), reception log %d, stream lines from B %.1f %%\n",
+         div_want, fw_level >= 2, weak_want, st2.weak_active, hold_want, (unsigned long long)st2.held_frames, rxl_active(), r_lines ? 100.0 * (double)r_linesb / (double)r_lines : 0.0); }
     DI("stream: frames %llu, lost %llu, dropped %llu, filled %llu, gaps %llu (%llu us), bytes %llu\n", (unsigned long long)r_frames,
        (unsigned long long)r_lost, (unsigned long long)r_dropped, (unsigned long long)r_filled, (unsigned long long)r_gaps,
        (unsigned long long)r_gap_us, (unsigned long long)r_bytes);

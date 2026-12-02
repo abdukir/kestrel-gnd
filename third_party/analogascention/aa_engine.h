@@ -72,6 +72,24 @@ void aa_set_gain(int gain);               /* -1 = automatic */
  * the choice is kept and sent once one does). */
 void aa_set_antenna(int mode);
 int  aa_can_force_antenna(void);          /* 1 = the loaded radio image can hold one chain (stream mode 27) */
+/* How antenna diversity (aa_set_antenna(0)) decides: 0 = per frame of 6 lines, the radio's probe of both chains in the
+ * frame's first line pause choosing the next frame (as before); 1 = per frame, the probe in the frame's last line pause
+ * (the decision 1 line old instead of 6); 2 = per line, a probe and a switch in every line's pause (in the horizontal
+ * blanking). Needs a radio image of feature level 2 (aa_can_diversity_scheme()); kept and sent once one runs. */
+void aa_set_diversity(int scheme);
+int  aa_can_diversity_scheme(void);
+/* Weak-signal assist: 0 = off, 1 = AUTO (acts only below about 16 dB of estimated C/N: a softer luma filter, a stronger
+ * noise filter over time, the repair of alias clicks; above it the picture is exactly as without). Fade hold: 0 = off,
+ * else the longest time in ms that a fade (carrier 10 dB below its running level) or a lost lock shows the last picture
+ * instead of noise / snow. Both cost no delay. */
+void aa_set_weak_assist(int mode);
+void aa_set_fade_hold(int ms);
+/* Reception log: one CSV line per field (lock, C/N, sync, both antennas' levels, losses, options) into `path`, written
+ * by a thread in the idle class (tools/rxlog_stats.py reads it). `note` goes into its header. 0 = started. */
+int  aa_rxlog_start(const char *path, const char *note);
+void aa_rxlog_stop(void);
+int  aa_rxlog_active(void);
+void aa_rxlog_display(uint64_t dropped, uint64_t repeated);   /* the display's counters, for the log (any thread) */
 
 /* Picture settings that live in the demodulator. */
 void aa_set_sharpness(int level);         /* 0 soft .. 3 flat .. 7 strong peaking (2) */
@@ -103,6 +121,9 @@ typedef struct {
     double clip_pct;
     int gain;                 /* current radio gain value */
     uint64_t frames, frames_lost, blocks_dropped, lock_losses, fields;
+    int weak_active;          /* the weak-signal assist is acting now */
+    uint64_t held_frames;     /* stream frames the fade hold has held so far */
+    double lines_b_pct;       /* share of stream lines from antenna B since the start */
 } aa_status_t;
 void aa_get_status(aa_status_t *st);
 
