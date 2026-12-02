@@ -668,8 +668,14 @@ void Receiver::run(const std::atomic<bool>& stop) {
     // time); the HD link that comes next needs it.
     arlink_set_heartbeat(120);
     sink_->request_flush();   // the pictures in flight let go of our buffers
-    const std::string back = leave(sys_, paths_);
+    // kestrel-gnd stopping (S70kestrel stop: SIGINT, kill -9 6 s later): the
+    // system put back now, the radio's reload (bb_only.sh, seconds) left to
+    // finish on its own - the rest of the shutdown (the recording closed, the
+    // settings written) must not wait for it.
+    const bool stopping = stop;
+    const std::string back = leave(sys_, paths_, !stopping);
     if (!back.empty()) fprintf(stderr, "analog: %s\n", back.c_str());
+    else if (stopping) printf("analog: stopping - the radio is reloaded with its normal firmware in the background\n");
     want_ = false;
     publish([&](gnd::AnalogState& s) {
         s.mode = gnd::ANALOG_OFF;

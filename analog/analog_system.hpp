@@ -57,6 +57,8 @@ std::string enter(SystemState& st, int start_khz, const SystemPaths& p = SystemP
 // Back: interrupts, governors and the firmware path as they were (those saved
 // in state_dir by an earlier kestrel-gnd if st has none), the saved file
 // removed, the radio reloaded with its normal firmware. "" = done.
-std::string leave(SystemState& st, const SystemPaths& p = SystemPaths());
+// wait_for_radio false (kestrel-gnd is stopping): the reload (bb_only.sh,
+// seconds) is started and left to finish on its own; "" = started.
+std::string leave(SystemState& st, const SystemPaths& p = SystemPaths(), bool wait_for_radio = true);
 
 }  // namespace analog

@@ -208,13 +208,20 @@ std::string enter(SystemState& st, int start_khz, const SystemPaths& p) {
     return std::string();
 }
 
-std::string leave(SystemState& st, const SystemPaths& p) {
+std::string leave(SystemState& st, const SystemPaths& p, bool wait_for_radio) {
     if (!st.fwpath_saved) load_state(st, p);   // (a session of a kestrel-gnd before this one)
     restore_cpu(st);
     restore_fwpath(st, p);
     unlink((p.state_dir + "/" + p.config_name).c_str());
     unlink(saved_path(p).c_str());
     const std::string cmd = p.bringup + " < /dev/null > " + p.radio_log + " 2>&1";
+    if (!wait_for_radio) {
+        // In the background, without kestrel-gnd's descriptors (run_shell): it
+        // outlives the process. bb_only.sh takes its lock, so a bring-up asked
+        // for meanwhile (the next kestrel-gnd's) waits for it.
+        if (run_shell((cmd + " &").c_str()) != 0) return "the radio's reload did not start";
+        return std::string();
+    }
     if (run_shell(cmd.c_str()) != 0) return "the radio did not come back with its normal firmware (see " + p.radio_log + ")";
     return std::string();
 }

@@ -13,6 +13,8 @@
 //   the image: everything put back, the normal firmware again. A kestrel-gnd
 //   gone in ANALOG without leave(): the next one puts back the values from
 //   before (saved in the state directory), not the box as it was left.
+//   Leaving as kestrel-gnd stops: everything put back at once, the radio's
+//   reload not waited for.
 // - The Receiver starts in the receiver it was last set to, only when the
 //   analog image is there; a switch is saved; a switch to analog without the
 //   image is refused and saves nothing.
@@ -20,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -130,9 +133,10 @@ int main() {
     // firmware loader's directory then) and comes up with the image it was
     // given - or, when told to fail, with the normal one.
     const std::string calls = d + "/calls", seen = d + "/seen.json", fail = d + "/fail";
-    const std::string saved = p.state_dir + "/" + p.saved_name;
+    const std::string saved = p.state_dir + "/" + p.saved_name, slow = d + "/slow";
     put(p.bringup,
         "#!/bin/sh\n"
+        "[ -e " + slow + " ] && sleep 2\n"
         "echo \"fw=${BB_FW:-} cfg=${BB_CFG:-} path=$(cat " + p.fw_path + ")\" >> " + calls + "\n"
         "[ -n \"${BB_CFG:-}\" ] && cp \"" + p.state_dir + "/$BB_CFG\" " + seen + "\n"
         "if [ -n \"${BB_FW:-}\" ] && [ ! -e " + fail + " ]; then echo \"$BB_FW\" > " + p.fw_name + ";"
@@ -216,6 +220,22 @@ int main() {
         analog::SystemState empty;
         CHECK(analog::leave(empty, p).empty());
         CHECK(as_before());
+    }
+    // Leaving as kestrel-gnd stops: the system put back at once, the radio's
+    // reload (here 2 s) not waited for, but done.
+    {
+        analog::SystemState st;
+        CHECK(analog::enter(st, 5725000, p).empty());
+        unlink(calls.c_str());
+        put(slow, "1");
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(analog::leave(st, p, false).empty());
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1));
+        CHECK(trimmed(p.fw_path).empty() && trimmed(p.cpufreq + "/policy0/scaling_governor") == "schedutil" &&
+              aff("23") == "f" && !exists(saved));
+        for (int i = 0; i < 100 && slurp(calls).empty(); i++) usleep(50000);
+        CHECK(slurp(calls) == "fw= cfg= path=\n");
+        unlink(slow.c_str());
     }
     // The radio does not come up with the image: put back at once.
     {
