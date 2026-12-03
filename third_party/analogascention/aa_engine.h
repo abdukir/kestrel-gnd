@@ -45,6 +45,10 @@ typedef struct {
                                  lock acquired / lost, and errors: the default) */
     void (*poll)(void *user); /* called every 50 ms from a low-priority housekeeping thread (may be NULL) */
     void *user;
+    int sample_path;          /* 0 = CPU reads in stream lines (the default, any analog radio image); 1 = DMA stream
+                                 (16.15 MS/s without pauses: the radio image variant built with
+                                 firmware/open8030-analog-dmastream.patch; without it the CPU path is used). The
+                                 environment's AA_SAMPLE_PATH=cpu|dma overrides it. */
 } aa_config_t;
 void aa_config_default(aa_config_t *c);
 
@@ -66,6 +70,9 @@ void aa_request_stop(void);               /* from a signal handler: makes aa_run
 int  aa_tune(int khz);
 int  aa_tuned_khz(void);
 void aa_set_lo_offset(int khz);
+/* Narrow receive filter (SIGNAL > RECEPTION > Narrow filter): 0 off, 1 AUTO (narrow on a weak signal only), 2 ALWAYS. Taken at
+ * the next gain-thread tick, glitch-free (the demodulator moves its levels with the LO; no lost line). */
+void aa_set_narrow(int mode);
 void aa_set_gain(int gain);               /* -1 = automatic */
 /* Receive chain: 0 = automatic (antenna diversity, the default), 1 = hold antenna A, 2 = hold antenna B. Takes
  * effect within 0.2 s without interrupting the stream, on a radio image that supports it (aa_can_force_antenna();
@@ -78,12 +85,21 @@ int  aa_can_force_antenna(void);          /* 1 = the loaded radio image can hold
  * blanking). Needs a radio image of feature level 2 (aa_can_diversity_scheme()); kept and sent once one runs. */
 void aa_set_diversity(int scheme);
 int  aa_can_diversity_scheme(void);
-/* Weak-signal assist: 0 = off, 1 = AUTO (acts only below about 16 dB of estimated C/N: a softer luma filter, a stronger
+/* Weak-signal assist: 0 = off, 1 = AUTO (acts only below about 15 dB of video SNR, C/N with the VTX's deviation: a softer luma filter, a stronger
  * noise filter over time, the repair of alias clicks; above it the picture is exactly as without). Fade hold: 0 = off,
  * else the longest time in ms that a fade (carrier 10 dB below its running level) or a lost lock shows the last picture
  * instead of noise / snow. Both cost no delay. */
 void aa_set_weak_assist(int mode);
 void aa_set_fade_hold(int ms);
+/* The weak-signal decoder's parts (each acts only below its C/N threshold; -1 leaves one as it is): rlev robust tracker
+   levels 0 off / 1 on; cr click repair 0 the older rule (with the weak-signal assist only) / 1 the median rule; lowsync
+   low-C/N sync acquisition 0 with the narrow filter only / 1 with both. The engine started with 0, 0, 0 (the decoder of
+   the development builds before 0.1.0-beta4); 1, 1, 1 since 0.1.0-beta4: no menu setting any more (ARDSP_RLEV /
+   ARDSP_CR / ARDSP_LOWSYNC win). Colour with the narrow filter: 0 off, 1 on (the default; ARDSP_NCOLOUR wins). */
+void aa_set_weak_decoder(int rlev, int cr, int lowsync);
+void aa_set_narrow_colour(int on);
+/* (test) where the LO AFC holds the sync tip, MHz above the LO, wide / narrow (0: as it is; AA_AFC_WIDE / _NARROW) */
+void aa_set_afc_target(double wide_mhz, double narrow_mhz);
 /* Reception log: one CSV line per field (lock, C/N, sync, both antennas' levels, losses, options) into `path`, written
  * by a thread in the idle class (tools/rxlog_stats.py reads it). `note` goes into its header. 0 = started. */
 int  aa_rxlog_start(const char *path, const char *note);
@@ -121,9 +137,12 @@ typedef struct {
     double clip_pct;
     int gain;                 /* current radio gain value */
     uint64_t frames, frames_lost, blocks_dropped, lock_losses, fields;
-    int weak_active;          /* the weak-signal assist is acting now */
+    int weak_active;          /* the low-C/N processing is acting now (click repair; the weak-signal assist when on) */
     uint64_t held_frames;     /* stream frames the fade hold has held so far */
     double lines_b_pct;       /* share of stream lines from antenna B since the start */
+    int narrow;               /* the narrow receive filter is in use */
+    int afc_khz;              /* LO correction of the AFC (kHz) */
+    int sample_path;          /* the run's sample path: 0 CPU, 1 DMA */
 } aa_status_t;
 void aa_get_status(aa_status_t *st);
 
